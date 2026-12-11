@@ -32,7 +32,8 @@ The daemon keeps a request only while whoever made it holds it open,
 so the tool holds each one open, and an outgoing request is in its
 memory and nowhere else: one that the tool's or the daemon's stop
 ended is gone. An answer that comes while no call waits for it is kept
-in the instance's database until it is read, once. The
+in the instance's database until it is read, once, and the agent that
+made the request is sent a message saying its response has come. The
 [document](Requests/.diverge/DIVERGE.md) says the rest.
 
 ## Building and testing

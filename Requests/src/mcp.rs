@@ -96,12 +96,13 @@ pub fn all() -> Vec<Tool> {
              The first to answer has answered it, and the others are told it is withdrawn. `wait_seconds` is how long the call waits for the answer, from 0 to 3600, and 300 where absent. \
              Where the answer comes in that time, the call answers it: a first text block, JSON with the request's `index`, its `request` and `from`, who answered, and after it the response's own content, as it was written. The request is then gone. \
              Otherwise the call answers the request's `index`, `state` `outgoing`, and `delivered_to`, who has been sent it so far. The wait running out ends nothing: the request stays outgoing until it is answered, and `wait_request` waits for it again. \
+             Where its answer comes while no call waits for it, the agent that made the request is sent a message, `Request N has received its response.` between `<Requests>` and `</Requests>`, and `read_request` reads the response. \
              An outgoing request is kept nowhere: where this tool or the daemon stops, it is gone, and nobody can answer it. At most 64 are outgoing at once.",
         ),
         tool::<Nothing>(
             "list_requests",
             "Every request of this tool's that is outgoing, and every one that was answered while no call waited for it and has not been read since, as `requests`, by index: each with its `index`, its `request`, when it was `asked`, and its `state`. \
-             One that is `outgoing` has `delivered_to`, who has been sent it so far: `wait_request` waits for its answer. One that is `answered` has `from`, who answered, and `answered`, when: `read_request` reads the response. \
+             One that is `outgoing` has `delivered_to`, who has been sent it so far: `wait_request` waits for its answer. One that is `answered` has `from`, who answered, and `answered`, when: `read_request` reads the response, and the agent that made the request was sent a message when it came. \
              A request whose response a call was given is not listed, and neither is one that ended with no answer.",
         ),
         tool::<Wait>(

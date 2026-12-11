@@ -372,7 +372,9 @@ An agent asks a question with `create_request`, and the call waits for
 the one answer the question gets. Where the answer does not come in
 that time, the request stays **outgoing**: the tool keeps it open, and
 the agent comes back for the answer with `wait_request`, or finds it
-with `list_requests` and reads it with `read_request`.
+with `list_requests` and reads it with `read_request`. Where the
+answer comes while the agent is not waiting, the tool
+[sends the agent a message](#the-message).
 
 A request is the daemon's own: what `diverge run requests create`
 makes, and what `diverge run requests listen` is sent and answers.
@@ -495,7 +497,8 @@ It takes nothing, and answers `requests`, by index:
 
 - **`outgoing`**: nobody has answered. `wait_request` waits for it.
 - **`answered`**: it was answered while no call waited for it, and has
-  not been read. `read_request` reads it.
+  not been read. `read_request` reads it. The agent that made it was
+  sent [the message](#the-message) when the answer came.
 - **Nothing else is listed**: not a request whose response a call was
   given, and not one that ended with no answer.
 
@@ -526,6 +529,8 @@ response to read, and is an error.
   of the three it is, is the last to see it: the request is listed no
   longer, and its index names nothing. Calls that wait for one request
   at the same moment are each given its response.
+- **An answer no call waits for is announced**, to the agent that
+  made the request: see [the message](#the-message).
 - **An index is never used twice.** Indices count up from 0, and go on
   from where they were when the tool starts again.
 - **An index that names nothing is an error**, which says what that
@@ -540,6 +545,32 @@ response to read, and is an error.
 - **The requests are the tool's, and not a caller's.** A standalone
   tool of this image that is attached to several agents has one list,
   which they share.
+
+## The message
+
+An answer that comes while a call waits for its request is given to
+that call, and nothing more happens. An answer that comes while no
+call waits is kept, and the agent that made the request is sent this,
+as a chat message, with the request's index in it:
+
+```text
+<Requests>
+Request 3 has received its response.
+</Requests>
+```
+
+- **It goes to the agent that made the request**: the one whose call
+  to `create_request` it was, as the daemon attests the caller, and
+  never as the call says.
+- **It is sent once the answer can be read**, so `read_request` with
+  that index answers the response.
+- **An agent that is not running is started by it**, as by any
+  message.
+- **A request no agent made has no message.** A person's call, through
+  the daemon, is such a one: its answer is listed, and nobody is told.
+- **A message that cannot be sent is not sent again.** The answer is
+  kept and listed all the same.
+- **An answer a call was given is not announced.**
 
 ## What it keeps
 
@@ -563,9 +594,11 @@ the container.
 
 128 MiB of memory and 1 GiB of disk, and no network.
 
-Of the daemon, one grant for each target, and no other:
+Of the daemon, one grant to send a message to the agents it is
+attached to, one for each target, and no other:
 
 ```json
+{ "agents": { "actions": ["message"], "within": "attached" } }
 { "accounts": { "actions": ["request", "list"], "within": "any" } }
 ```
 
@@ -573,5 +606,6 @@ Of the daemon, one grant for each target, and no other:
 
 The tool's tests play the daemon's part with a fake. Nothing here has
 been run against a daemon: that a request is made, delivered and
-answered through one, and that the `list` action reaches exactly what
-the `request` action does, are read from the SDK and not observed.
+answered through one, that the `list` action reaches exactly what the
+`request` action does, and that the message reaches the agent, are
+read from the SDK and not observed.
