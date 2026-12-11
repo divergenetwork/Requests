@@ -21,13 +21,17 @@
 //! 4. **Who can be asked is what the daemon lists**, of each kind, to
 //!    this tool: what its targets reach, and nothing else. A kind no
 //!    target is of lists nothing.
+//! 5. **An agent is told something by a message**, as a chat message
+//!    from anyone is: one that is not running is started by it.
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::daemon::creator::Creator;
 use diverge_sdk::daemon::endpoints::requests::create;
 use diverge_sdk::daemon::endpoints::requests::create::client::request::To;
+use diverge_sdk::daemon::endpoints::agents::message;
 use diverge_sdk::daemon::endpoints::{accounts, agents, dependency_tools, standalone_tools};
-use diverge_sdk::daemon::key::Owner;
+use diverge_sdk::daemon::key::{self, Owner};
+use diverge_sdk::daemon::reference;
 use diverge_sdk::shared::Identity;
 use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
@@ -185,7 +189,7 @@ impl Ask {
         match stream.next().await {
             Some(Ok(create::server::response::Frame::Created(_))) => {}
             Some(Ok(create::server::response::Frame::Forbidden)) => return Err("this tool may ask nobody: its template names no target".to_string()),
-            Some(Ok(create::server::response::Frame::NoRecipient)) => return Err("the request would go to nobody: nobody it is made of is among this tool's targets. `targets_list` answers who can be asked".to_string()),
+            Some(Ok(create::server::response::Frame::NoRecipient)) => return Err("the request would go to nobody: nobody it is made of is among this tool's targets. `list_targets` answers who can be asked".to_string()),
             Some(Ok(create::server::response::Frame::Error(error))) => return Err(format!("the daemon could not make the request: {}", error.0)),
             Some(Ok(_)) => return Err("the daemon answered a request with something other than whether it was made".to_string()),
             Some(Err(error)) => return Err(format!("the daemon did not say whether the request was made: {error}")),
@@ -216,6 +220,32 @@ impl Ask {
             }
         });
         Ok(kept)
+    }
+
+    /// Tell `agent` the `text`, as a message to it: rule 5.
+    pub async fn tell(&self, client: &Client, agent: &key::Agent, text: String) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            fake.told.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((agent.clone(), text));
+            return Ok(());
+        }
+        let request = message::client::request::Frame {
+            agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index },
+            message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] },
+            watch: None,
+            relay: None,
+        };
+        let answered = self
+            .daemon
+            .open(client, "the message", |handle| {
+                let request = request.clone();
+                async move { message::client::execute::execute(&handle, &request).await }
+            })
+            .await?;
+        match answered {
+            message::server::response::Frame::Delivered => Ok(()),
+            other => Err(format!("the daemon did not deliver the message: {}", serde_json::to_string(&other).unwrap_or_default())),
+        }
     }
 
     /// Who can be asked: rule 4.
@@ -291,6 +321,8 @@ pub mod fake {
         pub refusal: Mutex<Option<String>>,
         /// Who can be asked.
         pub targets: Mutex<Targets>,
+        /// Every agent told something, and what, in order.
+        pub told: Mutex<Vec<(key::Agent, String)>>,
     }
 
     impl Ask {

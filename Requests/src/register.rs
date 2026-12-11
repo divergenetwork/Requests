@@ -7,7 +7,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::container_proxy::inside::register::response::Response;
-use diverge_sdk::shared::permission::Grant;
+use diverge_sdk::shared::permission::{Grant, agents};
 use serde_json::{Value, json};
 
 use crate::arguments::Arguments;
@@ -15,12 +15,20 @@ use crate::arguments::Arguments;
 /// The one registration: the request, and its arguments as read.
 static REGISTERED: OnceLock<(Request, Arguments)> = OnceLock::new();
 
-/// What the tool asks of the daemon: for each target its template
-/// names, to make a request of what it reaches and to list it. See
-/// [`Target`](crate::arguments::Target). It asks for nothing else, so
-/// a tool whose template names no target may ask nobody.
+/// What the tool asks of the daemon:
+///
+/// - **To send a message to the agents it is attached to**, which is
+///   how the agent that made a request is told its answer came while
+///   no call of its was waiting. See [`requests`](crate::requests).
+/// - **For each target its template names, to make a request of what
+///   it reaches and to list it.** See
+///   [`Target`](crate::arguments::Target).
+///
+/// It asks for nothing else, so a tool whose template names no target
+/// may ask nobody.
 fn permissions(arguments: &Arguments) -> Vec<Grant> {
-    arguments.targets.iter().cloned().map(Grant::from).collect()
+    let told = Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Message], within: agents::Within::Attached });
+    std::iter::once(told).chain(arguments.targets.iter().cloned().map(Grant::from)).collect()
 }
 
 /// `POST /register`. The rules:
@@ -48,13 +56,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tool_asks_for_its_targets_and_nothing_else() {
+    fn the_tool_asks_to_tell_its_agents_and_for_its_targets_and_nothing_else() {
         let none: Arguments = serde_json::from_value(json!({ "targets": [] })).expect("the arguments");
-        assert_eq!(serde_json::to_value(permissions(&none)).expect("the grants are JSON"), json!([]));
+        assert_eq!(serde_json::to_value(permissions(&none)).expect("the grants are JSON"), json!([{ "agents": { "actions": ["message"], "within": "attached" } }]));
         let some: Arguments = serde_json::from_value(json!({ "targets": [{ "accounts": "any" }, { "agents": "attached" }] })).expect("the arguments");
         assert_eq!(
             serde_json::to_value(permissions(&some)).expect("the grants are JSON"),
-            json!([{ "accounts": { "actions": ["request", "list"], "within": "any" } }, { "agents": { "actions": ["request", "list"], "within": "attached" } }])
+            json!([{ "agents": { "actions": ["message"], "within": "attached" } }, { "accounts": { "actions": ["request", "list"], "within": "any" } }, { "agents": { "actions": ["request", "list"], "within": "attached" } }])
         );
     }
 }

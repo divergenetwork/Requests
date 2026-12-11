@@ -9,7 +9,7 @@ tool an agent asks people, other agents and tools with.
 | **Folder** | [`Requests`](Requests) |
 | **Document** | [`Requests/.diverge/DIVERGE.md`](Requests/.diverge/DIVERGE.md) |
 
-`request_create` asks a question, of everyone the tool may ask or of
+`create_request` asks a question, of everyone the tool may ask or of
 whom the call names, and waits for the one answer it gets, for five
 minutes or as long as the call says, an hour at most. A wait running
 out ends nothing: the request stays outgoing, and the agent comes back
@@ -17,11 +17,11 @@ for the answer.
 
 | tool | what it does |
 |---|---|
-| `targets_list` | who can be asked |
-| `request_create` | asks a question, and waits for its answer |
-| `request_list` | the outgoing requests, and the answered ones not yet read |
-| `request_wait` | waits again for the answer to an outgoing request |
-| `request_read` | reads the response to an answered request, once |
+| `list_targets` | who can be asked |
+| `create_request` | asks a question, and waits for its answer |
+| `list_requests` | the outgoing requests, and the answered ones not yet read |
+| `wait_request` | waits again for the answer to an outgoing request |
+| `read_request` | reads the response to an answered request, once |
 
 Whom the tool may ask is its template's `targets`: each a kind
 (accounts, agents, standalone tools, dependency tools) and a reach

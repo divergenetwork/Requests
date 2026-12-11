@@ -368,11 +368,11 @@
 The tool an agent asks people, other agents and tools with. Source:
 [github.com/divergenetwork/Requests](https://github.com/divergenetwork/Requests).
 
-An agent asks a question with `request_create`, and the call waits for
+An agent asks a question with `create_request`, and the call waits for
 the one answer the question gets. Where the answer does not come in
 that time, the request stays **outgoing**: the tool keeps it open, and
-the agent comes back for the answer with `request_wait`, or finds it
-with `request_list` and reads it with `request_read`.
+the agent comes back for the answer with `wait_request`, or finds it
+with `list_requests` and reads it with `read_request`.
 
 A request is the daemon's own: what `diverge run requests create`
 makes, and what `diverge run requests listen` is sent and answers.
@@ -411,13 +411,13 @@ and so are its requests.
 
 | tool | what it does |
 |---|---|
-| `targets_list` | who can be asked |
-| `request_create` | asks a question, and waits for its answer |
-| `request_list` | the outgoing requests, and the answered ones not yet read |
-| `request_wait` | waits again for the answer to an outgoing request |
-| `request_read` | reads the response to an answered request, once |
+| `list_targets` | who can be asked |
+| `create_request` | asks a question, and waits for its answer |
+| `list_requests` | the outgoing requests, and the answered ones not yet read |
+| `wait_request` | waits again for the answer to an outgoing request |
+| `read_request` | reads the response to an answered request, once |
 
-### `targets_list`
+### `list_targets`
 
 It takes nothing, and answers who the targets reach, as the daemon has
 them now:
@@ -440,7 +440,7 @@ them now:
 - **Whether one of them is listening is not known.** A request waits
   for a party that is not, and `delivered_to` says who was sent it.
 
-### `request_create`
+### `create_request`
 
 ```json
 { "request": "Deploy to production?" }
@@ -482,7 +482,7 @@ them now:
   until it is answered.
 - **At most 64 requests are outgoing at once.**
 
-### `request_list`
+### `list_requests`
 
 It takes nothing, and answers `requests`, by index:
 
@@ -493,30 +493,30 @@ It takes nothing, and answers `requests`, by index:
 ] }
 ```
 
-- **`outgoing`**: nobody has answered. `request_wait` waits for it.
+- **`outgoing`**: nobody has answered. `wait_request` waits for it.
 - **`answered`**: it was answered while no call waited for it, and has
-  not been read. `request_read` reads it.
+  not been read. `read_request` reads it.
 - **Nothing else is listed**: not a request whose response a call was
   given, and not one that ended with no answer.
 
-### `request_wait`
+### `wait_request`
 
 ```json
 { "index": 1, "wait_seconds": 600 }
 ```
 
 It waits for the answer to request `index`, and answers as
-`request_create` does: the response, where it has come or comes in
+`create_request` does: the response, where it has come or comes in
 `wait_seconds`, and the request is then gone; or `state` `outgoing`.
 `wait_seconds` is 300 where absent, from 0 to 3600.
 
-### `request_read`
+### `read_request`
 
 ```json
 { "index": 0 }
 ```
 
-It answers the response to request `index`, as `request_create` does,
+It answers the response to request `index`, as `create_request` does,
 and the request is then gone. A request that is outgoing has no
 response to read, and is an error.
 

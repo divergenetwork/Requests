@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use diverge_sdk::daemon::endpoints::requests::create::client::request::{Only, To};
-use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool};
+use diverge_sdk::daemon::key;
+use diverge_sdk::shared::mcp::attestation::{self, Caller};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use schemars::JsonSchema;
@@ -22,7 +24,7 @@ use crate::state::Shared;
 use crate::store::Answered;
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 5] = ["targets_list", "request_create", "request_list", "request_wait", "request_read"];
+pub const NAMES: [&str; 5] = ["list_targets", "create_request", "list_requests", "wait_request", "read_request"];
 
 /// How long a call waits for an answer at most, in seconds.
 pub const LONGEST: u64 = 3600;
@@ -36,7 +38,7 @@ pub const USUAL: u64 = 300;
 #[serde(deny_unknown_fields)]
 pub struct Nothing {}
 
-/// What `request_create` takes.
+/// What `create_request` takes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Create {
@@ -54,11 +56,11 @@ pub struct Create {
     pub wait_seconds: Option<u64>,
 }
 
-/// What `request_wait` takes.
+/// What `wait_request` takes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Wait {
-    /// The request's index, as `request_create` answered it.
+    /// The request's index, as `create_request` answered it.
     pub index: u64,
     /// How many seconds the call waits for the answer: 300 where
     /// absent, 3600 at most. The request stays outgoing after them.
@@ -67,7 +69,7 @@ pub struct Wait {
     pub wait_seconds: Option<u64>,
 }
 
-/// What `request_read` takes.
+/// What `read_request` takes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
@@ -82,34 +84,34 @@ pub struct Read {
 pub fn all() -> Vec<Tool> {
     vec![
         tool::<Nothing>(
-            "targets_list",
+            "list_targets",
             "Who can be asked: the accounts, the agents, the standalone tools and the dependency tools this tool's template lets it make a request of, as the daemon has them now. An account is a person, or a program that acts as one. \
-             Answers `accounts`, each with its `identity`, whether a client is `connected` as it, and its `tags`; `agents` and `standalone_tools`, each with its `name` where it has one, its `template`, its `index` and its `tags`; and `dependency_tools`, each with its `template`, its `owner` and its `tags`. Each is stated as the `to` of `request_create` names it. \
-             At most 500 of a kind are answered, and `more_of` names the kinds that have more. Whether one of them is listening for requests now is not known: `request_create` answers who was sent a request.",
+             Answers `accounts`, each with its `identity`, whether a client is `connected` as it, and its `tags`; `agents` and `standalone_tools`, each with its `name` where it has one, its `template`, its `index` and its `tags`; and `dependency_tools`, each with its `template`, its `owner` and its `tags`. Each is stated as the `to` of `create_request` names it. \
+             At most 500 of a kind are answered, and `more_of` names the kinds that have more. Whether one of them is listening for requests now is not known: `create_request` answers who was sent a request.",
         ),
         tool::<Create>(
-            "request_create",
+            "create_request",
             "Ask a question of people, agents or tools, and wait for the one answer it gets. `request` is the question, as text. \
              `to` says whom it is made of, by any of `accounts`, each an identity; `account_tags`; `agents`, each `{\"name\": …}` or `{\"template\": …, \"index\": …}`; `agent_tags`; `standalone_tools`, each as an agent is named; `standalone_tool_tags`; `dependency_tools`, each `{\"template\": …, \"owner\": …}`; and `dependency_tool_tags`. One that is named and is not among this tool's targets is passed over, and without `to` the request is made of every target. A request that would go to nobody is refused. \
              The first to answer has answered it, and the others are told it is withdrawn. `wait_seconds` is how long the call waits for the answer, from 0 to 3600, and 300 where absent. \
              Where the answer comes in that time, the call answers it: a first text block, JSON with the request's `index`, its `request` and `from`, who answered, and after it the response's own content, as it was written. The request is then gone. \
-             Otherwise the call answers the request's `index`, `state` `outgoing`, and `delivered_to`, who has been sent it so far. The wait running out ends nothing: the request stays outgoing until it is answered, and `request_wait` waits for it again. \
+             Otherwise the call answers the request's `index`, `state` `outgoing`, and `delivered_to`, who has been sent it so far. The wait running out ends nothing: the request stays outgoing until it is answered, and `wait_request` waits for it again. \
              An outgoing request is kept nowhere: where this tool or the daemon stops, it is gone, and nobody can answer it. At most 64 are outgoing at once.",
         ),
         tool::<Nothing>(
-            "request_list",
+            "list_requests",
             "Every request of this tool's that is outgoing, and every one that was answered while no call waited for it and has not been read since, as `requests`, by index: each with its `index`, its `request`, when it was `asked`, and its `state`. \
-             One that is `outgoing` has `delivered_to`, who has been sent it so far: `request_wait` waits for its answer. One that is `answered` has `from`, who answered, and `answered`, when: `request_read` reads the response. \
+             One that is `outgoing` has `delivered_to`, who has been sent it so far: `wait_request` waits for its answer. One that is `answered` has `from`, who answered, and `answered`, when: `read_request` reads the response. \
              A request whose response a call was given is not listed, and neither is one that ended with no answer.",
         ),
         tool::<Wait>(
-            "request_wait",
+            "wait_request",
             "Wait for the answer to an outgoing request, by its `index`, for `wait_seconds`, from 0 to 3600, and 300 where absent. \
-             Where it is answered already, or is in that time, the call answers the response as `request_create` does, and the request is then gone. Otherwise it answers the request's `index`, `state` `outgoing` and `delivered_to`, and the request stays outgoing. \
+             Where it is answered already, or is in that time, the call answers the response as `create_request` does, and the request is then gone. Otherwise it answers the request's `index`, `state` `outgoing` and `delivered_to`, and the request stays outgoing. \
              A request that ended with no answer while the call waited is an error that says why, and one that is not there is an error too.",
         ),
         tool::<Read>(
-            "request_read",
+            "read_request",
             "Read the response to a request that was answered, by its `index`: a first text block, JSON with the request's `index`, its `request` and `from`, who answered, and after it the response's own content, as it was written. \
              It is read once: the request is then gone, and listed no longer. A request that is outgoing has no response yet, and is an error.",
         ),
@@ -134,7 +136,7 @@ fn time(time: DateTime<Utc>) -> String {
 /// than [`LONGEST`].
 fn limit(wait_seconds: Option<u64>) -> Result<Duration, String> {
     match wait_seconds.unwrap_or(USUAL) {
-        seconds if seconds > LONGEST => Err(format!("`wait_seconds` is {LONGEST} at most, and {seconds} was asked for: a request stays outgoing after a wait, and `request_wait` waits again")),
+        seconds if seconds > LONGEST => Err(format!("`wait_seconds` is {LONGEST} at most, and {seconds} was asked for: a request stays outgoing after a wait, and `wait_request` waits again")),
         seconds => Ok(Duration::from_secs(seconds)),
     }
 }
@@ -153,24 +155,25 @@ fn response(answered: Answered) -> Vec<ContentBlock> {
     std::iter::once(ContentBlock::text(of.to_string())).chain(answered.response).collect()
 }
 
-/// Do what the tool `name` does with `arguments`.
-async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Answer, String> {
+/// Do what the tool `name` does with `arguments`, for `asker`: the
+/// agent calling, where an agent is.
+async fn answer(state: &Shared, name: &str, arguments: JsonObject, asker: Option<key::Agent>) -> Result<Answer, String> {
     Ok(match name {
-        "targets_list" => {
+        "list_targets" => {
             let Nothing {} = parameters(arguments)?;
             Answer::Value(serde_json::to_value(state.ask.targets(&state.client).await?).map_err(|error| format!("who can be asked is not JSON: {error}"))?)
         }
-        "request_create" => {
+        "create_request" => {
             let Create { request, to, wait_seconds } = parameters(arguments)?;
             if request.trim().is_empty() {
                 return Err("`request` is the question, and it is empty".to_string());
             }
             // Before anybody is asked: a wait that is refused makes no request.
             let limit = limit(wait_seconds)?;
-            let index = requests::create(state, request, to.map_or(To::All, To::Only)).await?;
+            let index = requests::create(state, request, to.map_or(To::All, To::Only), asker).await?;
             waited(index, requests::wait(state, index, limit).await?)
         }
-        "request_list" => {
+        "list_requests" => {
             let Nothing {} = parameters(arguments)?;
             let listed = requests::list(state).await?;
             let stated = |listed: requests::Listed| match listed.state {
@@ -179,11 +182,11 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Ans
             };
             Answer::Value(json!({ "requests": listed.into_iter().map(stated).collect::<Vec<_>>() }))
         }
-        "request_wait" => {
+        "wait_request" => {
             let Wait { index, wait_seconds } = parameters(arguments)?;
             waited(index, requests::wait(state, index, limit(wait_seconds)?).await?)
         }
-        "request_read" => {
+        "read_request" => {
             let Read { index } = parameters(arguments)?;
             Answer::Response(requests::read(state, index).await?)
         }
@@ -191,13 +194,25 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Ans
     })
 }
 
-/// Call the tool `name` with `arguments`. A tool's own failure is its
-/// error result, for the agent to read.
-async fn call(state: &Shared, name: &str, arguments: JsonObject) -> CallToolResult {
-    match answer(state, name, arguments).await {
+/// Call the tool `name` with `arguments`, for `asker`. A tool's own
+/// failure is its error result, for the agent to read.
+async fn call(state: &Shared, name: &str, arguments: JsonObject, asker: Option<key::Agent>) -> CallToolResult {
+    match answer(state, name, arguments, asker).await {
         Ok(Answer::Value(value)) => CallToolResult::structured(value),
         Ok(Answer::Response(answered)) => CallToolResult::success(response(answered)),
         Err(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
+    }
+}
+
+/// The agent calling, from the call's `_meta`, as the daemon attests
+/// it and never as the call says: the one that is sent a message where
+/// an answer to its request comes while no call of its waits. Nobody
+/// where the caller is no agent: an account, a tool, or one the daemon
+/// attested nothing of.
+fn asker(meta: &MetaObject) -> Option<key::Agent> {
+    match attestation::request(meta) {
+        Ok(Caller::Agent(agent)) => Some(agent.key),
+        _ => None,
     }
 }
 
@@ -226,11 +241,19 @@ impl ServerHandler for Server {
         Ok(ListToolsResult::with_all_items(all()))
     }
 
-    async fn call_tool(&self, request: CallToolRequestParams, _context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+    async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         if !NAMES.contains(&request.name.as_ref()) {
             return Err(ErrorData::invalid_params(format!("there is no tool named {}", request.name), None));
         }
-        Ok(CallToolResponse::from(call(&self.0, &request.name, request.arguments.clone().unwrap_or_default()).await))
+        // Who is calling, as the daemon stamped it. rmcp moves a
+        // request's `_meta` into the context before the handler runs,
+        // so that is where it is, unless only the request has it.
+        let stamped = |meta: &MetaObject| meta.0.contains_key(diverge_sdk::shared::mcp::KEY);
+        let meta = match request.meta.as_ref() {
+            Some(meta) if !stamped(&context.meta.0) && stamped(&meta.0) => meta.0.clone(),
+            _ => context.meta.0.clone(),
+        };
+        Ok(CallToolResponse::from(call(&self.0, &request.name, request.arguments.clone().unwrap_or_default(), asker(&meta)).await))
     }
 }
 
@@ -241,6 +264,21 @@ mod tests {
     use super::*;
     use crate::ask::{Event, Named, Targets};
     use crate::state::faked;
+
+    /// The agent that calls, in these tests.
+    fn helper() -> key::Agent {
+        serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent")
+    }
+
+    /// A call, as that agent makes it.
+    async fn call(state: &Shared, name: &str, arguments: JsonObject) -> CallToolResult {
+        super::call(state, name, arguments, Some(helper())).await
+    }
+
+    #[test]
+    fn a_caller_that_is_no_agent_is_nobody_to_tell() {
+        assert_eq!(asker(&MetaObject::default()), None);
+    }
 
     #[test]
     fn every_name_is_a_tool_and_no_description_breaks_a_line() {
@@ -290,16 +328,16 @@ mod tests {
         run(async {
             let Some((state, fake, _)) = faked("refused").await else { return };
             for (name, wrong) in [
-                ("request_create", json!({})),
-                ("request_create", json!({ "request": "  " })),
-                ("request_create", json!({ "request": "ready?", "wait_seconds": 3601 })),
-                ("request_create", json!({ "request": "ready?", "wait": 5 })),
-                ("request_create", json!({ "request": "ready?", "to": { "people": ["alice"] } })),
-                ("request_wait", json!({ "index": 0, "wait_seconds": 3601 })),
-                ("request_wait", json!({})),
-                ("request_read", json!({ "index": -1 })),
-                ("request_list", json!({ "all": true })),
-                ("targets_list", json!({ "kind": "agents" })),
+                ("create_request", json!({})),
+                ("create_request", json!({ "request": "  " })),
+                ("create_request", json!({ "request": "ready?", "wait_seconds": 3601 })),
+                ("create_request", json!({ "request": "ready?", "wait": 5 })),
+                ("create_request", json!({ "request": "ready?", "to": { "people": ["alice"] } })),
+                ("wait_request", json!({ "index": 0, "wait_seconds": 3601 })),
+                ("wait_request", json!({})),
+                ("read_request", json!({ "index": -1 })),
+                ("list_requests", json!({ "all": true })),
+                ("list_targets", json!({ "kind": "agents" })),
             ] {
                 assert_eq!(call(&state, name, arguments(wrong.clone())).await.is_error, Some(true), "{name} {wrong}");
             }
@@ -314,14 +352,14 @@ mod tests {
             // Who can be asked is what the daemon lists.
             *fake.targets.lock().expect("the fake") = Targets { agents: vec![Named { name: Some("helper".to_string()), template: "9f2c".to_string(), index: 0, tags: Vec::new() }], ..Targets::default() };
             assert_eq!(
-                said(call(&state, "targets_list", JsonObject::new()).await)["structuredContent"],
+                said(call(&state, "list_targets", JsonObject::new()).await)["structuredContent"],
                 json!({ "accounts": [], "agents": [{ "name": "helper", "template": "9f2c", "index": 0, "tags": [] }], "standalone_tools": [], "dependency_tools": [] })
             );
             // Without `to`, of everyone; with it, of whom it says, as it says it.
-            let outgoing = said(call(&state, "request_create", arguments(json!({ "request": "Deploy to production?", "wait_seconds": 0 }))).await);
+            let outgoing = said(call(&state, "create_request", arguments(json!({ "request": "Deploy to production?", "wait_seconds": 0 }))).await);
             assert_eq!(outgoing["structuredContent"], json!({ "index": 0, "state": "outgoing", "delivered_to": [] }));
             let to = json!({ "accounts": [{ "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }], "agent_tags": ["oncall"] });
-            let outgoing = said(call(&state, "request_create", arguments(json!({ "request": "Ready?", "to": to, "wait_seconds": 0 }))).await);
+            let outgoing = said(call(&state, "create_request", arguments(json!({ "request": "Ready?", "to": to, "wait_seconds": 0 }))).await);
             assert_eq!(outgoing["structuredContent"]["index"], 1);
             {
                 let made = fake.made.lock().expect("the fake");
@@ -332,7 +370,7 @@ mod tests {
             fake.say(0, Event::Delivered(alice()));
             let waiting = tokio::spawn({
                 let state = state.clone();
-                async move { call(&state, "request_wait", arguments(json!({ "index": 0 }))).await }
+                async move { call(&state, "wait_request", arguments(json!({ "index": 0 }))).await }
             });
             tokio::time::sleep(Duration::from_millis(200)).await;
             fake.say(0, Event::Responded { response: vec![ContentBlock::text("yes"), ContentBlock::text("after the tests pass")], from: alice() });
@@ -350,26 +388,34 @@ mod tests {
             fake.say(1, Event::Responded { response: vec![ContentBlock::text("ready")], from: alice() });
             let mut listed = Value::Null;
             for _ in 0..200 {
-                listed = said(call(&state, "request_list", JsonObject::new()).await)["structuredContent"]["requests"].clone();
+                listed = said(call(&state, "list_requests", JsonObject::new()).await)["structuredContent"]["requests"].clone();
                 if listed[0]["state"] == "answered" {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
             assert_eq!(listed.as_array().map(Vec::len), Some(1));
+            // And the agent that made the request is told, since no call of its was waiting.
+            for _ in 0..200 {
+                if !fake.told.lock().expect("the fake").is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert_eq!(*fake.told.lock().expect("the fake"), [(helper(), "<Requests>\nRequest 1 has received its response.\n</Requests>".to_string())]);
             assert_eq!((&listed[0]["index"], &listed[0]["request"], &listed[0]["from"]["identity"]["subject"]), (&json!(1), &json!("Ready?"), &json!("ronald.alice")));
             assert!(listed[0]["asked"].is_string() && listed[0]["answered"].is_string());
-            let read = said(call(&state, "request_read", arguments(json!({ "index": 1 }))).await);
+            let read = said(call(&state, "read_request", arguments(json!({ "index": 1 }))).await);
             assert_eq!((&read["content"][0]["text"]["index"], &read["content"][1]["text"]), (&json!(1), &json!("ready")));
-            assert_eq!(said(call(&state, "request_list", JsonObject::new()).await)["structuredContent"], json!({ "requests": [] }));
+            assert_eq!(said(call(&state, "list_requests", JsonObject::new()).await)["structuredContent"], json!({ "requests": [] }));
             // Read, it is there no longer, for a read or a wait.
-            for name in ["request_read", "request_wait"] {
+            for name in ["read_request", "wait_request"] {
                 assert_eq!(call(&state, name, arguments(json!({ "index": 1, }))).await.is_error, Some(true), "{name}");
             }
             // An answer inside the wait of the call that asked is what that call answers.
             let asking = tokio::spawn({
                 let state = state.clone();
-                async move { call(&state, "request_create", arguments(json!({ "request": "Still there?" }))).await }
+                async move { call(&state, "create_request", arguments(json!({ "request": "Still there?" }))).await }
             });
             for _ in 0..200 {
                 if fake.made.lock().expect("the fake").len() == 3 {
@@ -380,7 +426,10 @@ mod tests {
             fake.say(2, Event::Responded { response: vec![ContentBlock::text("here")], from: alice() });
             let asked = said(asking.await.expect("asked"));
             assert_eq!((&asked["content"][0]["text"]["index"], &asked["content"][1]["text"]), (&json!(2), &json!("here")));
-            assert_eq!(said(call(&state, "request_list", JsonObject::new()).await)["structuredContent"], json!({ "requests": [] }));
+            assert_eq!(said(call(&state, "list_requests", JsonObject::new()).await)["structuredContent"], json!({ "requests": [] }));
+            // An answer a call was given is told to nobody: the one message is the one above.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(fake.told.lock().expect("the fake").len(), 1);
         });
     }
 }

@@ -16,7 +16,10 @@
 //!    until it is read, once. It is kept too where every call that
 //!    waited went before it could be handed the answer. Where the
 //!    database cannot be written, the answer stays in memory, for as
-//!    long as the container lives.
+//!    long as the container lives. **The agent that made the request
+//!    is then sent a message**, [`notice`], since no call of its is
+//!    there to be given the answer. A request that no agent made, a
+//!    person's through the daemon, is nobody's to tell.
 //! 5. **A request that ends with no answer is gone.** Whoever is
 //!    waiting for it is told why.
 //! 6. **At most [`MOST`] are outgoing at once.**
@@ -30,6 +33,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use diverge_sdk::daemon::creator::Creator;
 use diverge_sdk::daemon::endpoints::requests::create::client::request::To;
+use diverge_sdk::daemon::key;
 use rmcp::model::ContentBlock;
 use tokio::sync::watch;
 
@@ -67,6 +71,8 @@ struct Entry {
     request: String,
     /// When.
     asked: DateTime<Utc>,
+    /// The agent that made it, where an agent did.
+    asker: Option<key::Agent>,
     /// Who was sent it, so far.
     delivered: Vec<Creator>,
     phase: Phase,
@@ -187,11 +193,18 @@ fn none(index: u64) -> String {
 
 /// That request `index` ended with no answer: rule 5.
 fn ended(index: u64, why: &str) -> String {
-    format!("request {index} ended with no answer, and is gone: {why}. `request_create` asks again")
+    format!("request {index} ended with no answer, and is gone: {why}. `create_request` asks again")
 }
 
-/// Make a request of `to`, and answer its index: rules 1, 6 and 7.
-pub async fn create(state: &Shared, request: String, to: To) -> Result<u64, String> {
+/// What the agent that made request `index` is sent where its answer
+/// came and no call was waiting for it: rule 4.
+pub fn notice(index: u64) -> String {
+    format!("<Requests>\nRequest {index} has received its response.\n</Requests>")
+}
+
+/// Make a request of `to`, for `asker`, the agent that asks for it
+/// where one does, and answer its index: rules 1, 6 and 7.
+pub async fn create(state: &Shared, request: String, to: To, asker: Option<key::Agent>) -> Result<u64, String> {
     // Rule 6.
     let _making = {
         let mut inner = state.requests.lock();
@@ -209,7 +222,7 @@ pub async fn create(state: &Shared, request: String, to: To) -> Result<u64, Stri
     // Let go here, the events are too, and the request is taken back.
     let index = store::next(instance).await?;
     let (changed, _) = watch::channel(());
-    state.requests.lock().entries.insert(index, Entry { request, asked: Utc::now(), delivered: Vec::new(), phase: Phase::Outgoing, waiting: 0, changed });
+    state.requests.lock().entries.insert(index, Entry { request, asked: Utc::now(), asker, delivered: Vec::new(), phase: Phase::Outgoing, waiting: 0, changed });
     tokio::spawn(follow(state.clone(), index, events));
     Ok(index)
 }
@@ -256,11 +269,11 @@ async fn follow(state: Shared, index: u64, mut events: Events) {
 /// Keep the answer to `index` that nobody was handed, and hold it in
 /// memory no longer: rule 4.
 async fn settle(state: &Shared, index: u64) {
-    let answered = match state.requests.lock().entries.get(&index) {
-        Some(entry) if entry.waiting == 0 && matches!(entry.phase, Phase::Answered { handed: false, .. }) => entry.answer(index),
+    let found = match state.requests.lock().entries.get(&index) {
+        Some(entry) if entry.waiting == 0 && matches!(entry.phase, Phase::Answered { handed: false, .. }) => entry.answer(index).map(|answered| (answered, entry.asker.clone())),
         _ => None,
     };
-    let Some(answered) = answered else { return };
+    let Some((answered, asker)) = found else { return };
     let mut attempt = 1;
     let instance = loop {
         let kept = async {
@@ -269,29 +282,41 @@ async fn settle(state: &Shared, index: u64) {
             Ok::<_, String>(instance)
         };
         match kept.await {
-            Ok(instance) => break instance,
+            Ok(instance) => break Some(instance),
             // It stays in memory, answered and unread.
-            Err(_) if attempt == KEPT => return,
+            Err(_) if attempt == KEPT => break None,
             Err(_) => {
                 attempt += 1;
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         }
     };
-    // Kept. Where a call was handed it from memory meanwhile, it was
-    // read, and is not to be kept.
+    // Where a call was handed it from memory meanwhile, it was read:
+    // it is not to be kept, and there is nothing to tell.
     let read = {
         let mut inner = state.requests.lock();
         match inner.entries.get(&index) {
             Some(entry) if matches!(entry.phase, Phase::Answered { handed: false, .. }) => {
-                inner.entries.remove(&index);
+                // Kept, it is held in memory no longer.
+                if instance.is_some() {
+                    inner.entries.remove(&index);
+                }
                 false
             }
             _ => true,
         }
     };
     if read {
-        let _ = store::take(instance, index).await;
+        if let Some(instance) = instance {
+            let _ = store::take(instance, index).await;
+        }
+        return;
+    }
+    // Its answer is there to be read, and no call of the agent's is
+    // waiting to be given it. A message that cannot be sent is not
+    // sent again: the answer is listed all the same.
+    if let Some(agent) = asker {
+        let _ = state.ask.tell(&state.client, &agent, notice(index)).await;
     }
 }
 
@@ -382,7 +407,7 @@ pub async fn read(state: &Shared, index: u64) -> Result<Answered, String> {
     let found = look(&mut state.requests.lock(), index, false);
     match found {
         Found::Answer(answered) => Ok(answered),
-        Found::Outgoing(_) => Err(format!("request {index} is outgoing: nobody has answered it. `request_wait` waits for its answer")),
+        Found::Outgoing(_) => Err(format!("request {index} is outgoing: nobody has answered it. `wait_request` waits for its answer")),
         Found::Ended(why) => Err(ended(index, &why)),
         Found::Nothing => kept(state, index).await,
     }
@@ -452,7 +477,7 @@ mod tests {
     fn an_answer_goes_to_whoever_waits_and_is_then_gone() {
         run(async {
             let Some((state, fake, _)) = state("waited").await else { return };
-            let index = create(&state, "Deploy to production?".to_string(), To::All).await.expect("made");
+            let index = create(&state, "Deploy to production?".to_string(), To::All, None).await.expect("made");
             assert_eq!(index, 0);
             // Rule 2: a wait that runs out says who was sent it, and ends nothing.
             fake.say(0, Event::Delivered(alice()));
@@ -480,8 +505,8 @@ mod tests {
     fn an_answer_nobody_waits_for_is_kept_until_it_is_read() {
         run(async {
             let Some((state, fake, url)) = state("kept").await else { return };
-            let first = create(&state, "one".to_string(), To::All).await.expect("made");
-            let second = create(&state, "two".to_string(), To::All).await.expect("made");
+            let first = create(&state, "one".to_string(), To::All, None).await.expect("made");
+            let second = create(&state, "two".to_string(), To::All, None).await.expect("made");
             assert_eq!((first, second), (0, 1));
             // One that is outgoing has no answer to read.
             assert!(read(&state, first).await.expect_err("outgoing").contains("is outgoing"));
@@ -495,7 +520,7 @@ mod tests {
             let listed = list(&again).await.expect("listed");
             assert_eq!(listed.iter().map(|listed| (listed.index, listed.state.is_ok())).collect::<Vec<_>>(), [(0, true)]);
             assert_eq!(wait(&again, second, Duration::ZERO).await, Err(none(second)));
-            assert_eq!(create(&again, "three".to_string(), To::All).await, Ok(2));
+            assert_eq!(create(&again, "three".to_string(), To::All, None).await, Ok(2));
             // Read once, by a wait as by a read.
             let Ok(Waited::Answered(answered)) = wait(&again, first, LONG).await else { panic!("not answered") };
             assert_eq!((answered.request.as_str(), answered.response, answered.from), ("one", vec![ContentBlock::text("yes")], alice()));
@@ -506,6 +531,8 @@ mod tests {
             until("the answer kept", async || !state.requests.lock().entries.contains_key(&second)).await;
             assert_eq!(read(&state, second).await.map(|answered| answered.request), Ok("two".to_string()));
             assert_eq!(list(&state).await.map(|listed| listed.len()), Ok(0));
+            // No agent made these, so nobody was told of their answers.
+            assert!(fake.told.lock().expect("the fake").is_empty());
         });
     }
 
@@ -515,10 +542,10 @@ mod tests {
             let Some((state, fake, _)) = state("ended").await else { return };
             // Refused: an error, and no index is drawn.
             *fake.refusal.lock().expect("the fake") = Some("the request would go to nobody".to_string());
-            assert_eq!(create(&state, "anyone?".to_string(), To::All).await, Err("the request would go to nobody".to_string()));
+            assert_eq!(create(&state, "anyone?".to_string(), To::All, None).await, Err("the request would go to nobody".to_string()));
             assert_eq!(list(&state).await, Ok(Vec::new()));
             // Rule 5: ended while a call waits, the call is told why.
-            let index = create(&state, "anyone?".to_string(), To::All).await.expect("made");
+            let index = create(&state, "anyone?".to_string(), To::All, None).await.expect("made");
             assert_eq!(index, 0);
             let waiting = tokio::spawn({ let state = state.clone(); async move { wait(&state, index, LONG).await } });
             until("a waiter", async || state.requests.lock().entries.get(&index).is_some_and(|entry| entry.waiting == 1)).await;
@@ -526,7 +553,7 @@ mod tests {
             assert_eq!(waiting.await.expect("waited"), Err(ended(index, "the connection to the daemon was lost")));
             assert!(state.requests.lock().entries.is_empty());
             // Ended with nobody waiting, it is only gone.
-            let index = create(&state, "anyone?".to_string(), To::All).await.expect("made");
+            let index = create(&state, "anyone?".to_string(), To::All, None).await.expect("made");
             fake.say(1, Event::Ended("the daemon let the request go".to_string()));
             until("the request gone", async || state.requests.lock().entries.is_empty()).await;
             assert_eq!(wait(&state, index, LONG).await, Err(none(index)));
@@ -538,7 +565,8 @@ mod tests {
     fn an_answer_a_waiter_left_behind_is_kept() {
         run(async {
             let Some((state, fake, _)) = state("left").await else { return };
-            let index = create(&state, "still there?".to_string(), To::All).await.expect("made");
+            let helper: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent");
+            let index = create(&state, "still there?".to_string(), To::All, Some(helper.clone())).await.expect("made");
             // A call that waits is cut off as the answer comes: it is counted, answered, and never handed it.
             let waiting = Waiting { state: state.clone(), index };
             state.requests.lock().entries.get_mut(&index).expect("the request").waiting += 1;
@@ -547,6 +575,10 @@ mod tests {
             drop(waiting);
             // Rule 4: it is kept, and read as any answer nobody waited for.
             until("the answer kept", async || !state.requests.lock().entries.contains_key(&index)).await;
+            // And the agent is told, as of any answer no call of its was given.
+            until("the agent told", async || !fake.told.lock().expect("the fake").is_empty()).await;
+            assert_eq!(*fake.told.lock().expect("the fake"), [(helper, "<Requests>\nRequest 0 has received its response.\n</Requests>".to_string())]);
+            assert_eq!(notice(12), "<Requests>\nRequest 12 has received its response.\n</Requests>");
             assert_eq!(read(&state, index).await.map(|answered| answered.response), Ok(vec![ContentBlock::text("yes")]));
             assert_eq!(read(&state, index).await, Err(none(index)));
         });
@@ -557,15 +589,15 @@ mod tests {
         run(async {
             let Some((state, fake, _)) = state("most").await else { return };
             for index in 0..MOST as u64 {
-                assert_eq!(create(&state, "one more".to_string(), To::All).await, Ok(index));
+                assert_eq!(create(&state, "one more".to_string(), To::All, None).await, Ok(index));
             }
             // Rule 6.
-            assert!(create(&state, "one too many".to_string(), To::All).await.expect_err("refused").contains("64 requests are outgoing"));
+            assert!(create(&state, "one too many".to_string(), To::All, None).await.expect_err("refused").contains("64 requests are outgoing"));
             assert_eq!(fake.made.lock().expect("the fake").len(), MOST);
             // One answered makes room for one.
             fake.say(0, yes());
             until("the answer kept", async || !state.requests.lock().entries.contains_key(&0)).await;
-            assert_eq!(create(&state, "one more".to_string(), To::All).await, Ok(MOST as u64));
+            assert_eq!(create(&state, "one more".to_string(), To::All, None).await, Ok(MOST as u64));
         });
     }
 }
