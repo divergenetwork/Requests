@@ -1,0 +1,358 @@
+//! The daemon, as this tool asks of it: a request made, what becomes
+//! of it, and who can be asked.
+//!
+//! The daemon keeps a request for exactly as long as the scope that
+//! made it is open, and no longer: it stores none, and gives no way
+//! back to one. So a request is made here and its scope is kept open,
+//! by a task of its own, for as long as whoever was handed its
+//! [`Events`] keeps them.
+//!
+//! The rules:
+//!
+//! 1. **A request that is refused is an error, and nothing more.** The
+//!    daemon refuses one that would go to nobody, and one from a tool
+//!    that may ask nobody.
+//! 2. **A request that is made has exactly one end**: its answer, or
+//!    why there will be none. Before it, each party the daemon sends
+//!    it to is told, once.
+//! 3. **Letting go of the events takes the request back.** The scope
+//!    is closed, and the daemon withdraws the request from everyone it
+//!    was sent to.
+//! 4. **Who can be asked is what the daemon lists**, of each kind, to
+//!    this tool: what its targets reach, and nothing else. A kind no
+//!    target is of lists nothing.
+
+use diverge_sdk::container_proxy::inside::Client;
+use diverge_sdk::daemon::creator::Creator;
+use diverge_sdk::daemon::endpoints::requests::create;
+use diverge_sdk::daemon::endpoints::requests::create::client::request::To;
+use diverge_sdk::daemon::endpoints::{accounts, agents, dependency_tools, standalone_tools};
+use diverge_sdk::daemon::key::Owner;
+use diverge_sdk::shared::Identity;
+use futures_util::StreamExt as _;
+use rmcp::model::ContentBlock;
+use serde::Serialize;
+use tokio::sync::mpsc;
+
+use crate::daemon::Daemon;
+
+/// How many of one kind are listed at most.
+pub const LISTED: usize = 500;
+
+/// What becomes of a request, once it is made: rule 2.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// A party was sent it.
+    Delivered(Creator),
+    /// It was answered: the end.
+    Responded {
+        /// The answer: its content, in order, as it was written.
+        response: Vec<ContentBlock>,
+        /// Who answered.
+        from: Creator,
+    },
+    /// It ended with no answer, and why: the end.
+    Ended(String),
+}
+
+/// What becomes of one request, as it happens: rules 2 and 3.
+pub type Events = mpsc::UnboundedReceiver<Event>;
+
+/// An account that can be asked.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Account {
+    /// What it is asked by: an item of `to.accounts`.
+    pub identity: Identity,
+    /// What it is described as, where it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether a client is connected as it now.
+    pub connected: bool,
+    /// Its tags: each one that `to.account_tags` may name.
+    pub tags: Vec<String>,
+}
+
+/// An agent or a standalone tool that can be asked.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Named {
+    /// Its name, where it has one: `{"name": …}` asks it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its template, by id: with `index`, what asks one with no name.
+    pub template: String,
+    /// Which of its template's it is.
+    pub index: u64,
+    /// Its tags.
+    pub tags: Vec<String>,
+}
+
+/// A dependency tool that can be asked.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Dependency {
+    /// Its dependency template, by id.
+    pub template: String,
+    /// Whose it is: with `template`, what asks it.
+    pub owner: Owner,
+    /// Its tags.
+    pub tags: Vec<String>,
+}
+
+/// Who can be asked, by kind: rule 4.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Targets {
+    /// The accounts.
+    pub accounts: Vec<Account>,
+    /// The agents.
+    pub agents: Vec<Named>,
+    /// The standalone tools.
+    pub standalone_tools: Vec<Named>,
+    /// The dependency tools.
+    pub dependency_tools: Vec<Dependency>,
+    /// The kinds of which there are more than the [`LISTED`] answered.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more_of: Vec<&'static str>,
+}
+
+/// What a request is asked of: the daemon, or in a test, a fake.
+#[derive(Default)]
+pub struct Ask {
+    /// The daemon, over the connection kept.
+    daemon: Daemon,
+    /// A fake, which a test plays the daemon's part through: asked in
+    /// the daemon's place, where there is one.
+    #[cfg(test)]
+    fake: Option<std::sync::Arc<fake::Fake>>,
+}
+
+/// One kind, as the daemon lists it to this tool: every item it has
+/// when the list is asked for, each read by `$read`. Rule 4: a list
+/// that is forbidden is one no target is of, and is empty.
+macro_rules! listed {
+    ($daemon:expr, $client:expr, $kind:ident, $what:literal, $request:expr, $read:expr) => {{
+        let request = $request;
+        let opened = $daemon
+            .open($client, $what, |handle| {
+                let request = request.clone();
+                async move { $kind::list::client::execute::execute(&handle, &request).await }
+            })
+            .await;
+        match opened {
+            Err(why) => Err(why),
+            // Let go at the end of this, the list is no longer watched.
+            Ok((mut stream, _cancel)) => {
+                let mut items = Vec::new();
+                loop {
+                    match stream.next().await {
+                        Some(Ok($kind::list::server::response::Frame::Added(item))) => items.push($read(item)),
+                        Some(Ok($kind::list::server::response::Frame::Listed)) => break Ok(items),
+                        Some(Ok($kind::list::server::response::Frame::Forbidden)) => break Ok(Vec::new()),
+                        Some(Ok($kind::list::server::response::Frame::Error(error))) => break Err(format!("the daemon could not list {}: {}", $what, error.0)),
+                        Some(Ok(_)) => {}
+                        Some(Err(error)) => break Err(format!("the daemon did not finish listing {}: {error}", $what)),
+                        None => break Err(format!("the daemon ended its list of {} before it was whole", $what)),
+                    }
+                }
+            }
+        }
+    }};
+}
+
+/// `items`, kept to [`LISTED`], and `kind` noted where there were more.
+fn kept<T>(mut items: Vec<T>, kind: &'static str, more_of: &mut Vec<&'static str>) -> Vec<T> {
+    if items.len() > LISTED {
+        items.truncate(LISTED);
+        more_of.push(kind);
+    }
+    items
+}
+
+impl Ask {
+    /// Make a request, `request` its text, of `to`: rules 1 to 3.
+    pub async fn create(&self, client: &Client, request: String, to: To) -> Result<Events, String> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return fake.create(request, to);
+        }
+        let daemon = &self.daemon;
+        let frame = create::client::request::Frame { request: vec![ContentBlock::text(request)], to, relay: None };
+        let (mut stream, cancel) = daemon
+            .open(client, "the request", |handle| {
+                let frame = frame.clone();
+                async move { create::client::execute::execute(&handle, &frame).await }
+            })
+            .await?;
+        // Rule 1: made, or refused, is what the daemon says first.
+        match stream.next().await {
+            Some(Ok(create::server::response::Frame::Created(_))) => {}
+            Some(Ok(create::server::response::Frame::Forbidden)) => return Err("this tool may ask nobody: its template names no target".to_string()),
+            Some(Ok(create::server::response::Frame::NoRecipient)) => return Err("the request would go to nobody: nobody it is made of is among this tool's targets. `targets_list` answers who can be asked".to_string()),
+            Some(Ok(create::server::response::Frame::Error(error))) => return Err(format!("the daemon could not make the request: {}", error.0)),
+            Some(Ok(_)) => return Err("the daemon answered a request with something other than whether it was made".to_string()),
+            Some(Err(error)) => return Err(format!("the daemon did not say whether the request was made: {error}")),
+            None => return Err("the daemon ended the request before it was made".to_string()),
+        }
+        let (events, kept) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            // The scope is open for as long as this holds the stream.
+            let _cancel = cancel;
+            loop {
+                let event = tokio::select! {
+                    // Rule 3: nobody has the events, and the stream is let go.
+                    () = events.closed() => return,
+                    frame = stream.next() => match frame {
+                        Some(Ok(create::server::response::Frame::Delivered(delivered))) => Event::Delivered(delivered.to),
+                        Some(Ok(create::server::response::Frame::Responded(responded))) => Event::Responded { response: responded.response, from: responded.from },
+                        Some(Ok(create::server::response::Frame::Error(error))) => Event::Ended(format!("the daemon failed: {}", error.0)),
+                        Some(Ok(_)) => continue,
+                        Some(Err(error)) => Event::Ended(format!("the connection to the daemon was lost: {error}")),
+                        None => Event::Ended("the daemon let the request go".to_string()),
+                    },
+                };
+                // Rule 2.
+                let ended = !matches!(event, Event::Delivered(_));
+                if events.send(event).is_err() || ended {
+                    return;
+                }
+            }
+        });
+        Ok(kept)
+    }
+
+    /// Who can be asked: rule 4.
+    pub async fn targets(&self, client: &Client) -> Result<Targets, String> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return Ok(fake.targets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        }
+        let daemon = &self.daemon;
+        // One more than is answered, to know there are more.
+        let count = Some(LISTED as u64 + 1);
+        let accounts = async {
+            listed!(daemon, client, accounts, "accounts", accounts::list::client::request::Frame { count, ..Default::default() }, |account: accounts::list::server::response::Account| Account {
+                identity: account.identity,
+                description: account.description,
+                connected: account.connected,
+                tags: account.tags
+            })
+        };
+        let agents = async { listed!(daemon, client, agents, "agents", agents::list::client::request::Frame { count, ..Default::default() }, |agent: agents::list::server::response::Agent| Named { name: agent.name, template: agent.template, index: agent.index, tags: agent.tags }) };
+        let standalone_tools = async {
+            listed!(daemon, client, standalone_tools, "standalone tools", standalone_tools::list::client::request::Frame { count, ..Default::default() }, |tool: standalone_tools::list::server::response::Tool| Named {
+                name: tool.name,
+                template: tool.template,
+                index: tool.index,
+                tags: tool.tags
+            })
+        };
+        let dependency_tools = async {
+            listed!(daemon, client, dependency_tools, "dependency tools", dependency_tools::list::client::request::Frame { count, ..Default::default() }, |tool: dependency_tools::list::server::response::Listed| Dependency {
+                template: tool.id,
+                owner: tool.owner,
+                tags: tool.tags
+            })
+        };
+        let (accounts, agents, standalone_tools, dependency_tools) = tokio::join!(accounts, agents, standalone_tools, dependency_tools);
+        let mut more_of = Vec::new();
+        Ok(Targets {
+            accounts: kept(accounts?, "accounts", &mut more_of),
+            agents: kept(agents?, "agents", &mut more_of),
+            standalone_tools: kept(standalone_tools?, "standalone_tools", &mut more_of),
+            dependency_tools: kept(dependency_tools?, "dependency_tools", &mut more_of),
+            more_of,
+        })
+    }
+}
+
+/// The daemon's part, played by a test.
+#[cfg(test)]
+pub mod fake {
+    use std::sync::{Mutex, PoisonError};
+
+    use super::*;
+
+    /// One request the fake was asked to make.
+    pub struct Made {
+        /// Its text.
+        pub request: String,
+        /// Whom it was made of.
+        pub to: To,
+        /// Where the test says what becomes of it. `closed()` says the
+        /// request was taken back.
+        pub events: mpsc::UnboundedSender<Event>,
+    }
+
+    /// A daemon that makes every request it is not told to refuse, and
+    /// says of each only what the test has it say.
+    #[derive(Default)]
+    pub struct Fake {
+        /// Every request made, in order.
+        pub made: Mutex<Vec<Made>>,
+        /// What the next request is refused with, where it is to be.
+        pub refusal: Mutex<Option<String>>,
+        /// Who can be asked.
+        pub targets: Mutex<Targets>,
+    }
+
+    impl Ask {
+        /// What asks `fake`, and no daemon.
+        pub fn of(fake: std::sync::Arc<Fake>) -> Ask {
+            Ask { fake: Some(fake), ..Ask::default() }
+        }
+    }
+
+    impl Fake {
+        /// Make a request, or refuse it.
+        pub fn create(&self, request: String, to: To) -> Result<Events, String> {
+            if let Some(why) = self.refusal.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                return Err(why);
+            }
+            let (events, kept) = mpsc::unbounded_channel();
+            self.made.lock().unwrap_or_else(PoisonError::into_inner).push(Made { request, to, events });
+            Ok(kept)
+        }
+
+        /// Say what becomes of the request made `at`th.
+        pub fn say(&self, at: usize, event: Event) {
+            let made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+            made[at].events.send(event).expect("the request is still followed");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn who_can_be_asked_is_stated_as_a_request_names_them() {
+        let targets = Targets {
+            accounts: vec![Account { identity: Identity { issuer: "https://identity.diverge.network".to_string(), subject: "ronald.alice".to_string() }, description: None, connected: true, tags: vec!["oncall".to_string()] }],
+            agents: vec![Named { name: Some("helper".to_string()), template: "9f2c".to_string(), index: 3, tags: Vec::new() }],
+            standalone_tools: Vec::new(),
+            dependency_tools: vec![Dependency { template: "77aa".to_string(), owner: Owner::Template, tags: Vec::new() }],
+            more_of: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(&targets).expect("JSON"),
+            json!({
+                "accounts": [{ "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }, "connected": true, "tags": ["oncall"] }],
+                "agents": [{ "name": "helper", "template": "9f2c", "index": 3, "tags": [] }],
+                "standalone_tools": [],
+                "dependency_tools": [{ "template": "77aa", "owner": "template", "tags": [] }],
+            })
+        );
+        // What is stated of each is what `to` takes of it.
+        let only: create::client::request::Only = serde_json::from_value(json!({ "accounts": [{ "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }], "agents": [{ "name": "helper" }, { "template": "9f2c", "index": 3 }], "dependency_tools": [{ "template": "77aa", "owner": "template" }] })).expect("a request's `to`");
+        assert_eq!((only.accounts.len(), only.agents.len(), only.dependency_tools.len()), (1, 2, 1));
+    }
+
+    #[test]
+    fn a_kind_is_kept_to_what_is_listed_at_most() {
+        let mut more_of = Vec::new();
+        assert_eq!(kept((0..LISTED).collect(), "agents", &mut more_of).len(), LISTED);
+        assert_eq!(kept((0..=LISTED).collect(), "accounts", &mut more_of).len(), LISTED);
+        assert_eq!(more_of, ["accounts"]);
+    }
+}

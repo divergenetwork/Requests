@@ -18,8 +18,6 @@
 //! 3. **An answer is read once.** Reading it removes it, in the one
 //!    statement that reads it: of two that read at once, one has it.
 
-#![cfg_attr(not(test), expect(dead_code, reason = "the tools that use it come next"))]
-
 use chrono::{DateTime, Utc};
 use diverge_sdk::container_proxy::inside::{Client, Scope};
 use diverge_sdk::daemon::creator::Creator;

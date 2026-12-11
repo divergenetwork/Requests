@@ -1944,6 +1944,7 @@ dependencies = [
  "axum",
  "chrono",
  "diverge-sdk",
+ "futures-util",
  "rmcp",
  "schemars",
  "serde",

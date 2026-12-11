@@ -20,8 +20,11 @@
 //! start. So the program listens before anything else.
 
 mod arguments;
+mod ask;
+mod daemon;
 mod mcp;
 mod register;
+mod requests;
 mod state;
 mod store;
 
