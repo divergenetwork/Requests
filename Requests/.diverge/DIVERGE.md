@@ -364,3 +364,214 @@
 ---
 
 # Requests
+
+The tool an agent asks people, other agents and tools with. Source:
+[github.com/divergenetwork/Requests](https://github.com/divergenetwork/Requests).
+
+An agent asks a question with `request_create`, and the call waits for
+the one answer the question gets. Where the answer does not come in
+that time, the request stays **outgoing**: the tool keeps it open, and
+the agent comes back for the answer with `request_wait`, or finds it
+with `request_list` and reads it with `request_read`.
+
+A request is the daemon's own: what `diverge run requests create`
+makes, and what `diverge run requests listen` is sent and answers.
+
+Each agent has a Requests of its own. The image's `scope` is
+`instance`: declared by an agent's image, it is that agent's alone,
+and so are its requests.
+
+## Arguments
+
+```json
+{
+  "targets": [
+    { "accounts": "any" },
+    { "agents": { "any_tags": ["oncall"] } },
+    { "standalone_tools": { "tools": [{ "template": "9f2c", "index": 0 }] } }
+  ]
+}
+```
+
+- **`targets` says whom the tool may ask.** It is required, and may be
+  empty: a tool with no target may ask nobody.
+- **A target is one kind and a reach into it.** The kind is
+  `accounts`, `agents`, `standalone_tools` or `dependency_tools`. The
+  reach is what a grant's `within` is for that kind: `"any"`; tags, as
+  `{"all_tags": […], "any_tags": […]}`; the kind's own list, as
+  `{"identities": […]}`, `{"agents": […]}` or `{"tools": […]}`; and
+  for agents and tools the kind's own words, such as `"attached"`.
+- **A target gives both actions, and never one of them.** The tool may
+  make a request of what the target reaches, and may list it. Each
+  target is one grant the tool declares, with the actions `request`
+  and `list`.
+- It takes no credential.
+
+## Tools
+
+| tool | what it does |
+|---|---|
+| `targets_list` | who can be asked |
+| `request_create` | asks a question, and waits for its answer |
+| `request_list` | the outgoing requests, and the answered ones not yet read |
+| `request_wait` | waits again for the answer to an outgoing request |
+| `request_read` | reads the response to an answered request, once |
+
+### `targets_list`
+
+It takes nothing, and answers who the targets reach, as the daemon has
+them now:
+
+```json
+{
+  "accounts": [{ "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }, "connected": true, "tags": ["oncall"] }],
+  "agents": [{ "name": "helper", "template": "9f2c", "index": 3, "tags": [] }],
+  "standalone_tools": [],
+  "dependency_tools": [{ "template": "77aa", "owner": "template", "tags": [] }]
+}
+```
+
+- **Each is stated as a request names it**: an account by its
+  `identity`; an agent or a standalone tool by `{"name": …}`, or by
+  its `template` and `index`; a dependency tool by its `template` and
+  `owner`.
+- **At most 500 of a kind are answered.** `more_of` names the kinds
+  that have more.
+- **Whether one of them is listening is not known.** A request waits
+  for a party that is not, and `delivered_to` says who was sent it.
+
+### `request_create`
+
+```json
+{ "request": "Deploy to production?" }
+```
+
+```json
+{ "request": "Ready?", "to": { "accounts": [{ "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }], "agent_tags": ["oncall"] }, "wait_seconds": 60 }
+```
+
+- **`request` is the question**, as text.
+- **`to` says whom it is made of**, and may be left out: the request
+  is then made of every target. Its members are the daemon's:
+  `accounts`, `account_tags`, `agents`, `agent_tags`,
+  `standalone_tools`, `standalone_tool_tags`, `dependency_tools` and
+  `dependency_tool_tags`.
+- **What is named and is no target is passed over**, without an
+  error. A request that would go to nobody is refused.
+- **One answer.** The first party to answer has answered the request,
+  and the daemon withdraws it from the others.
+- **`wait_seconds`** is how long the call waits: 300 where absent,
+  from 0 to 3600.
+- **Answered in that time**, the call answers the response, and the
+  request is gone:
+
+  ```json
+  {"index":0,"state":"answered","request":"Deploy to production?","asked":"2026-12-10T09:00:00Z","from":{"type":"client","identity":{"issuer":"https://identity.diverge.network","subject":"ronald.alice"}},"answered":"2026-12-10T09:00:41Z"}
+  ```
+
+  That is the first block of the call's content, as text. The blocks
+  after it are the response's own content, as it was written.
+- **Not answered in that time**, the call answers the request's index,
+  and who has been sent it so far:
+
+  ```json
+  { "index": 0, "state": "outgoing", "delivered_to": [{ "type": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.alice" } }] }
+  ```
+
+- **A wait running out ends nothing.** The request stays outgoing
+  until it is answered.
+- **At most 64 requests are outgoing at once.**
+
+### `request_list`
+
+It takes nothing, and answers `requests`, by index:
+
+```json
+{ "requests": [
+  { "index": 0, "request": "Deploy to production?", "asked": "2026-12-10T09:00:00Z", "state": "answered", "from": { "type": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.alice" } }, "answered": "2026-12-10T09:07:12Z" },
+  { "index": 1, "request": "Ready?", "asked": "2026-12-10T09:05:00Z", "state": "outgoing", "delivered_to": [] }
+] }
+```
+
+- **`outgoing`**: nobody has answered. `request_wait` waits for it.
+- **`answered`**: it was answered while no call waited for it, and has
+  not been read. `request_read` reads it.
+- **Nothing else is listed**: not a request whose response a call was
+  given, and not one that ended with no answer.
+
+### `request_wait`
+
+```json
+{ "index": 1, "wait_seconds": 600 }
+```
+
+It waits for the answer to request `index`, and answers as
+`request_create` does: the response, where it has come or comes in
+`wait_seconds`, and the request is then gone; or `state` `outgoing`.
+`wait_seconds` is 300 where absent, from 0 to 3600.
+
+### `request_read`
+
+```json
+{ "index": 0 }
+```
+
+It answers the response to request `index`, as `request_create` does,
+and the request is then gone. A request that is outgoing has no
+response to read, and is an error.
+
+## What becomes of a request
+
+- **A response is given once.** The call that is given it, whichever
+  of the three it is, is the last to see it: the request is listed no
+  longer, and its index names nothing. Calls that wait for one request
+  at the same moment are each given its response.
+- **An index is never used twice.** Indices count up from 0, and go on
+  from where they were when the tool starts again.
+- **An index that names nothing is an error**, which says what that
+  may mean: no request was made with it, its response was read, or it
+  ended before it was answered.
+- **An outgoing request is kept nowhere.** The daemon keeps a request
+  only while the tool that made it holds it open. Where the tool's
+  container or the daemon stops, every outgoing request is gone:
+  nobody can answer it, and it is listed no longer. A call that waits
+  for a request when it ends is told why.
+- **No tool takes a request back.**
+- **The requests are the tool's, and not a caller's.** A standalone
+  tool of this image that is attached to several agents has one list,
+  which they share.
+
+## What it keeps
+
+- **The answers nobody waited for, in the instance's database**, each
+  until it is read. An answer given to a call that waited for it is
+  never written.
+- **Where the indices have got to**, in the same database.
+- **Nothing else.** The outgoing requests are in the program's memory.
+
+The tool is `lazy`: it runs while something is asked of it, and while
+a request of its is outgoing, since an open request holds its
+container up. With none outgoing it is stopped, and the answers not
+yet read wait in the database for the next call.
+
+An answer that comes while no call waits is written as the request
+closes, in the seconds before the daemon stops an idle container.
+Where the database cannot be written then, that answer is lost with
+the container.
+
+## What it needs
+
+128 MiB of memory and 1 GiB of disk, and no network.
+
+Of the daemon, one grant for each target, and no other:
+
+```json
+{ "accounts": { "actions": ["request", "list"], "within": "any" } }
+```
+
+## Not verified
+
+The tool's tests play the daemon's part with a fake. Nothing here has
+been run against a daemon: that a request is made, delivered and
+answered through one, and that the `list` action reaches exactly what
+the `request` action does, are read from the SDK and not observed.
