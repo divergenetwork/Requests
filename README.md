@@ -23,18 +23,14 @@ for the answer.
 | `wait_request` | waits again for the answer to an outgoing request |
 | `read_request` | reads the response to an answered request, once |
 
-Whom the tool may ask is its template's `targets`: each a kind
-(accounts, agents, standalone tools, dependency tools) and a reach
-into it, which gives the tool both to list what it reaches and to ask
-it.
+Whom the agent may ask is the tool's one argument, `targets`: each a
+kind, accounts, agents or tools, and how far into it the agent may
+ask. An answer that comes while the agent is not waiting is kept, and
+the agent is sent a message. The
+[document](Requests/.diverge/DIVERGE.md) says how to give an agent the
+tool, and the rest.
 
-The daemon keeps a request only while whoever made it holds it open,
-so the tool holds each one open, and an outgoing request is in its
-memory and nowhere else: one that the tool's or the daemon's stop
-ended is gone. An answer that comes while no call waits for it is kept
-in the instance's database until it is read, once, and the agent that
-made the request is sent a message saying its response has come. The
-[document](Requests/.diverge/DIVERGE.md) says the rest.
+What follows is for building and releasing the image.
 
 ## Building and testing
 

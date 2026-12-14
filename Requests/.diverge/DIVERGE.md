@@ -6,11 +6,11 @@
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Arguments",
-    "description": "The arguments a tool of this image is made with: whom it may ask.",
+    "description": "Whom the tool may ask.",
     "type": "object",
     "properties": {
       "targets": {
-        "description": "Whom the tool may ask, and so whom it lists: each a [`Target`].\nA request reaches whoever these reach, and nobody else. With\nnone, the tool reaches nobody, and every request is refused.",
+        "description": "Whom the tool may ask, and so whom it lists: each an object of\none member, named for a kind, `accounts`, `agents` or `tools`,\nwhose value is how far into the kind it reaches, as\n`{\"accounts\": \"any\"}`. A request reaches whoever these reach,\nand nobody else. With none, the tool reaches nobody, and every\nrequest is refused.",
         "type": "array",
         "items": {
           "$ref": "#/$defs/Target"
@@ -23,7 +23,7 @@
     ],
     "$defs": {
       "Target": {
-        "description": "Some of the accounts, the agents, the standalone tools or the\ndependency tools a daemon has: a kind, and how far into it the\ntool reaches.\n\nIt is an object of one member, named for the kind, holding the\ndaemon's own reach for that kind, as a grant's `within` states it:\n`\"any\"`, the tags object, the kind's own list, and the kind's own\nwords.\n\n```json\n{\"accounts\": \"any\"}\n{\"agents\": {\"any_tags\": [\"oncall\"]}}\n{\"standalone_tools\": {\"tools\": [{\"template\": \"9f2c\", \"index\": 0}]}}\n```\n\nA target is both actions at once: the tool may make a request of\nwhat it reaches, and may list it. Neither is given without the\nother.",
+        "description": "Some of the accounts, the agents or the tools a daemon has: a kind,\nand how far into it the tool reaches.\n\nIt is an object of one member, named for the kind, holding the\ndaemon's own reach for that kind, as a grant's `within` states it:\n`\"any\"`, the tags object, the kind's own list, and the kind's own\nwords.\n\n```json\n{\"accounts\": \"any\"}\n{\"agents\": {\"any_tags\": [\"oncall\"]}}\n{\"tools\": {\"tools\": [{\"template\": \"9f2c\", \"owner\": \"template\"}]}}\n```\n\nA target is both actions at once: the tool may make a request of\nwhat it reaches, and may list it. Neither is given without the\nother.",
         "oneOf": [
           {
             "description": "Accounts.",
@@ -52,28 +52,15 @@
             "additionalProperties": false
           },
           {
-            "description": "Standalone tools.",
+            "description": "Tools.",
             "type": "object",
             "properties": {
-              "standalone_tools": {
-                "$ref": "#/$defs/StandaloneToolsWithin"
+              "tools": {
+                "$ref": "#/$defs/ToolsWithin"
               }
             },
             "required": [
-              "standalone_tools"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "description": "Dependency tools.",
-            "type": "object",
-            "properties": {
-              "dependency_tools": {
-                "$ref": "#/$defs/DependencyToolsWithin"
-              }
-            },
-            "required": [
-              "dependency_tools"
+              "tools"
             ],
             "additionalProperties": false
           }
@@ -213,7 +200,7 @@
           "index"
         ]
       },
-      "StandaloneToolsWithin": {
+      "ToolsWithin": {
         "anyOf": [
           {
             "type": "string",
@@ -228,22 +215,22 @@
             "const": "self"
           },
           {
-            "$ref": "#/$defs/StandaloneToolsListed"
+            "$ref": "#/$defs/ToolsListed"
           },
           {
             "$ref": "#/$defs/Tags"
           }
         ]
       },
-      "StandaloneToolsListed": {
-        "description": "Exactly the standalone tools listed, as a grant's `within` names them: the\nobject `{\"tools\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a [`Key`]: the template and index that are one tool's on the daemon holding it.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+      "ToolsListed": {
+        "description": "Exactly the tools listed, as a grant's `within` names them: the\nobject `{\"tools\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a\n[`Key`]: the tool's template and whose the tool is.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
         "type": "object",
         "properties": {
           "tools": {
-            "description": "The standalone tools reached.",
+            "description": "The tools reached.",
             "type": "array",
             "items": {
-              "$ref": "#/$defs/StandaloneToolKey"
+              "$ref": "#/$defs/ToolKey"
             }
           }
         },
@@ -252,77 +239,17 @@
           "tools"
         ]
       },
-      "StandaloneToolKey": {
-        "description": "One standalone tool a grant reaches, by what names it once and for\nall on the daemon that holds it: the template it was made from and\nits number among every tool that daemon ever made from that\ntemplate. The pair is given to nothing else ever, so a listed tool\nthat is deleted is reached by nothing after. No name is carried: a\nname is optional and may be given again, and a grant must not come\nto reach another tool by one being renamed. No other member\ndecodes.",
+      "ToolKey": {
+        "description": "One tool a grant reaches, by what names it once and for\nall on the daemon that holds it: the tool template it is made\nfrom, and whose it is. One JSON object,\n`{\"template\":…,\"owner\":…}`. No other member decodes.",
         "type": "object",
         "properties": {
           "template": {
-            "description": "The template the tool was made from, by id.",
-            "type": "string"
-          },
-          "index": {
-            "description": "The tool's number among all tools the daemon ever made from\nthat template.",
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "template",
-          "index"
-        ]
-      },
-      "DependencyToolsWithin": {
-        "anyOf": [
-          {
-            "type": "string",
-            "const": "any"
-          },
-          {
-            "type": "string",
-            "const": "attached"
-          },
-          {
-            "type": "string",
-            "const": "self"
-          },
-          {
-            "$ref": "#/$defs/DependencyToolsListed"
-          },
-          {
-            "$ref": "#/$defs/Tags"
-          }
-        ]
-      },
-      "DependencyToolsListed": {
-        "description": "Exactly the dependency tools listed, as a grant's `within` names them: the\nobject `{\"tools\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a [`Key`]: the dependency template and whose the tool is.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
-        "type": "object",
-        "properties": {
-          "tools": {
-            "description": "The dependency tools reached.",
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/DependencyToolKey"
-            }
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "tools"
-        ]
-      },
-      "DependencyToolKey": {
-        "description": "One dependency tool a grant reaches, by what names it once and for\nall on the daemon that holds it: the dependency template it runs\nfrom, and whose it is. One JSON object,\n`{\"template\":…,\"owner\":…}`. No other member decodes.",
-        "type": "object",
-        "properties": {
-          "template": {
-            "description": "The dependency template, by id.",
+            "description": "The tool template, by id.",
             "type": "string"
           },
           "owner": {
             "description": "Whose the tool is: see [`Owner`].",
-            "$ref": "#/$defs/DependencyToolKeyOwner"
+            "$ref": "#/$defs/ToolKeyOwner"
           }
         },
         "additionalProperties": false,
@@ -331,11 +258,11 @@
           "owner"
         ]
       },
-      "DependencyToolKeyOwner": {
-        "description": "Whose a listed dependency tool is: the one agent it is for, or\nnobody in particular. Externally tagged on the wire, snake case:\n`{\"agent\":{\"template\":…,\"index\":…}}`, or the string `\"template\"`. An\nagent is named by its template and index and never by its name,\nwhich may be given again.",
+      "ToolKeyOwner": {
+        "description": "Whose a listed tool is: the one agent it is for, or\nnobody in particular. Externally tagged on the wire, snake case:\n`{\"agent\":{\"template\":…,\"index\":…}}`, or the string `\"template\"`. An\nagent is named by its template and index and never by its name,\nwhich may be given again. A tool another daemon runs has no form\nhere: no list names one.",
         "oneOf": [
           {
-            "description": "The one agent, once and for all: a tool's whose\ntemplate's `scope` is `instance`.",
+            "description": "The one agent, once and for all: a tool's whose\ntemplate's image's `scope` is `instance`.",
             "type": "object",
             "properties": {
               "agent": {
@@ -348,7 +275,7 @@
             "additionalProperties": false
           },
           {
-            "description": "Every agent that declares the template: a tool's whose\ntemplate's `scope` is `template`.",
+            "description": "Nobody in particular: a tool's whose template's image's\n`scope` is `template`.",
             "type": "string",
             "const": "template"
           }
@@ -362,196 +289,74 @@
   "scope": "instance"
 }
 ---
-
 # Requests
 
-The tool an agent asks people, other agents and tools with. Source:
-[github.com/divergenetwork/Requests](https://github.com/divergenetwork/Requests).
+Lets an agent ask a question of people, of other agents and of tools,
+and get the one answer it gets back. A person sees the question in the
+Diverge viewer, or wherever they listen for requests, and answers it
+there.
 
-An agent asks a question with `create_request`, and the call waits for
-the one answer the question gets. Where the answer does not come in
-that time, the request stays **outgoing**: the tool keeps it open, and
-the agent comes back for the answer with `wait_request`, or finds it
-with `list_requests` and reads it with `read_request`. Where the
-answer comes while the agent is not waiting, the tool
-[sends the agent a message](#the-message).
+## Setting it up
 
-A request is the daemon's own: what `diverge run requests create`
-makes, and what `diverge run requests listen` is sent and answers.
+Say whom the agent may ask, in `targets`, make the tool's template, and
+give it to the agent:
 
-Each agent has a Requests of its own. The image's `scope` is
-`instance`: declared by an agent's image, it is that agent's alone,
-and so are its requests.
-
-## Arguments
-
-```json
-{
-  "targets": [
-    { "accounts": "any" },
-    { "agents": { "any_tags": ["oncall"] } },
-    { "standalone_tools": { "tools": [{ "template": "9f2c", "index": 0 }] } }
-  ]
-}
+```bash
+diverge run tools templates create '{
+  "image": {"digest": "sha256:<this image's digest>",
+            "references": [{"registry": "registry.diverge.network", "name": "diverge/requests"}]},
+  "extra_memory": 0,
+  "extra_disk": 0,
+  "arguments": {"targets": [{"accounts": "any"}]}
+}'
+# {"created":"<tool template id>"}
+diverge run agents edit '{"agent":{"name":"<agent>"},"patch":[{"op":"add","path":"/tools/<tool template id>","value":{}}]}'
 ```
 
-- **`targets` says whom the tool may ask.** It is required, and may be
-  empty: a tool with no target may ask nobody.
-- **A target is one kind and a reach into it.** The kind is
-  `accounts`, `agents`, `standalone_tools` or `dependency_tools`. The
-  reach is what a grant's `within` is for that kind: `"any"`; tags, as
-  `{"all_tags": […], "any_tags": […]}`; the kind's own list, as
-  `{"identities": […]}`, `{"agents": […]}` or `{"tools": […]}`; and
-  for agents and tools the kind's own words, such as `"attached"`.
-- **A target gives both actions, and never one of them.** The tool may
-  make a request of what the target reaches, and may list it. Each
-  target is one grant the tool declares, with the actions `request`
-  and `list`.
-- It takes no credential.
+`targets` is the one argument, and it is required. Each target is a
+kind, and how far into it the agent may ask:
 
-## Tools
+| a target | whom it lets the agent ask |
+|---|---|
+| `{"accounts": "any"}` | every account: people, and programs that act as one |
+| `{"accounts": {"identities": [{"issuer": "…", "subject": "…"}]}}` | exactly the accounts listed |
+| `{"agents": "any"}` | every agent |
+| `{"agents": {"any_tags": ["oncall"]}}` | the agents that carry one of those tags |
+| `{"agents": {"agents": [{"template": "…", "index": 0}]}}` | exactly the agents listed |
+| `{"tools": "any"}` | every tool |
+| `{"tools": {"tools": [{"template": "…", "owner": "template"}]}}` | exactly the tools listed |
+
+- **With no target, `[]`, the agent may ask nobody.**
+- **Tags work for all three kinds**, with `all_tags`, `any_tags`, or
+  both.
+- **Each agent has a Requests of its own**, with its own questions and
+  answers.
+
+## What an agent does with it
+
+An agent sees each tool as `requests_<name>`.
 
 | tool | what it does |
 |---|---|
-| `list_targets` | who can be asked |
-| `create_request` | asks a question, and waits for its answer |
-| `list_requests` | the outgoing requests, and the answered ones not yet read |
-| `wait_request` | waits again for the answer to an outgoing request |
-| `read_request` | reads the response to an answered request, once |
+| `list_targets` | whom it may ask, as the daemon has them now |
+| `create_request` | asks a question of some or all of them, and waits for the answer |
+| `list_requests` | the questions still unanswered, and the answers not yet read |
+| `wait_request` | waits again for the answer to a question |
+| `read_request` | reads an answer, once |
 
-### `list_targets`
+- **A question gets one answer.** The first to answer has answered it,
+  and it is withdrawn from the others.
+- **The agent waits 5 minutes for an answer**, unless it says
+  otherwise, an hour at most. A wait that runs out ends nothing: the
+  question stays open, and the agent can wait again.
+- **An agent has at most 64 questions open at once.**
+- **Whether anyone is listening is not known beforehand.** The agent
+  is told who was sent its question.
 
-It takes nothing, and answers who the targets reach, as the daemon has
-them now:
+## When an answer comes late
 
-```json
-{
-  "accounts": [{ "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }, "connected": true, "tags": ["oncall"] }],
-  "agents": [{ "name": "helper", "template": "9f2c", "index": 3, "tags": [] }],
-  "standalone_tools": [],
-  "dependency_tools": [{ "template": "77aa", "owner": "template", "tags": [] }]
-}
-```
-
-- **Each is stated as a request names it**: an account by its
-  `identity`; an agent or a standalone tool by `{"name": …}`, or by
-  its `template` and `index`; a dependency tool by its `template` and
-  `owner`.
-- **At most 500 of a kind are answered.** `more_of` names the kinds
-  that have more.
-- **Whether one of them is listening is not known.** A request waits
-  for a party that is not, and `delivered_to` says who was sent it.
-
-### `create_request`
-
-```json
-{ "request": "Deploy to production?" }
-```
-
-```json
-{ "request": "Ready?", "to": { "accounts": [{ "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }], "agent_tags": ["oncall"] }, "wait_seconds": 60 }
-```
-
-- **`request` is the question**, as text.
-- **`to` says whom it is made of**, and may be left out: the request
-  is then made of every target. Its members are the daemon's:
-  `accounts`, `account_tags`, `agents`, `agent_tags`,
-  `standalone_tools`, `standalone_tool_tags`, `dependency_tools` and
-  `dependency_tool_tags`.
-- **What is named and is no target is passed over**, without an
-  error. A request that would go to nobody is refused.
-- **One answer.** The first party to answer has answered the request,
-  and the daemon withdraws it from the others.
-- **`wait_seconds`** is how long the call waits: 300 where absent,
-  from 0 to 3600.
-- **Answered in that time**, the call answers the response, and the
-  request is gone:
-
-  ```json
-  {"index":0,"state":"answered","request":"Deploy to production?","asked":"2026-12-10T09:00:00Z","from":{"type":"client","identity":{"issuer":"https://identity.diverge.network","subject":"ronald.alice"}},"answered":"2026-12-10T09:00:41Z"}
-  ```
-
-  That is the first block of the call's content, as text. The blocks
-  after it are the response's own content, as it was written.
-- **Not answered in that time**, the call answers the request's index,
-  and who has been sent it so far:
-
-  ```json
-  { "index": 0, "state": "outgoing", "delivered_to": [{ "type": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.alice" } }] }
-  ```
-
-- **A wait running out ends nothing.** The request stays outgoing
-  until it is answered.
-- **At most 64 requests are outgoing at once.**
-
-### `list_requests`
-
-It takes nothing, and answers `requests`, by index:
-
-```json
-{ "requests": [
-  { "index": 0, "request": "Deploy to production?", "asked": "2026-12-10T09:00:00Z", "state": "answered", "from": { "type": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.alice" } }, "answered": "2026-12-10T09:07:12Z" },
-  { "index": 1, "request": "Ready?", "asked": "2026-12-10T09:05:00Z", "state": "outgoing", "delivered_to": [] }
-] }
-```
-
-- **`outgoing`**: nobody has answered. `wait_request` waits for it.
-- **`answered`**: it was answered while no call waited for it, and has
-  not been read. `read_request` reads it. The agent that made it was
-  sent [the message](#the-message) when the answer came.
-- **Nothing else is listed**: not a request whose response a call was
-  given, and not one that ended with no answer.
-
-### `wait_request`
-
-```json
-{ "index": 1, "wait_seconds": 600 }
-```
-
-It waits for the answer to request `index`, and answers as
-`create_request` does: the response, where it has come or comes in
-`wait_seconds`, and the request is then gone; or `state` `outgoing`.
-`wait_seconds` is 300 where absent, from 0 to 3600.
-
-### `read_request`
-
-```json
-{ "index": 0 }
-```
-
-It answers the response to request `index`, as `create_request` does,
-and the request is then gone. A request that is outgoing has no
-response to read, and is an error.
-
-## What becomes of a request
-
-- **A response is given once.** The call that is given it, whichever
-  of the three it is, is the last to see it: the request is listed no
-  longer, and its index names nothing. Calls that wait for one request
-  at the same moment are each given its response.
-- **An answer no call waits for is announced**, to the agent that
-  made the request: see [the message](#the-message).
-- **An index is never used twice.** Indices count up from 0, and go on
-  from where they were when the tool starts again.
-- **An index that names nothing is an error**, which says what that
-  may mean: no request was made with it, its response was read, or it
-  ended before it was answered.
-- **An outgoing request is kept nowhere.** The daemon keeps a request
-  only while the tool that made it holds it open. Where the tool's
-  container or the daemon stops, every outgoing request is gone:
-  nobody can answer it, and it is listed no longer. A call that waits
-  for a request when it ends is told why.
-- **No tool takes a request back.**
-- **The requests are the tool's, and not a caller's.** A standalone
-  tool of this image that is attached to several agents has one list,
-  which they share.
-
-## The message
-
-An answer that comes while a call waits for its request is given to
-that call, and nothing more happens. An answer that comes while no
-call waits is kept, and the agent that made the request is sent this,
-as a chat message, with the request's index in it:
+An answer that comes while the agent is not waiting is kept, and the
+agent is sent a chat message, which starts it if it is not running:
 
 ```text
 <Requests>
@@ -559,53 +364,35 @@ Request 3 has received its response.
 </Requests>
 ```
 
-- **It goes to the agent that made the request**: the one whose call
-  to `create_request` it was, as the daemon attests the caller, and
-  never as the call says.
-- **It is sent once the answer can be read**, so `read_request` with
-  that index answers the response.
-- **An agent that is not running is started by it**, as by any
-  message.
-- **A request no agent made has no message.** A person's call, through
-  the daemon, is such a one: its answer is listed, and nobody is told.
-- **A message that cannot be sent is not sent again.** The answer is
-  kept and listed all the same.
-- **An answer a call was given is not announced.**
+The agent then reads the answer.
+
+## What to know
+
+- **A question that is still open is lost if the tool or the daemon
+  stops.** Nobody can answer it afterwards, and the agent is not
+  told.
+- **The tool is kept running while a question is open.**
+- **An agent cannot take a question back.**
+- **It has not been run against a live daemon yet.** Its tests play
+  the daemon's part.
+
+## What it is allowed to do
+
+- **Ask, and list, whoever `targets` reaches**, and nobody else.
+- **Message the agent that has it**: the message above.
 
 ## What it keeps
 
-- **The answers nobody waited for, in the instance's database**, each
-  until it is read. An answer given to a call that waited for it is
-  never written.
-- **Where the indices have got to**, in the same database.
-- **Nothing else.** The outgoing requests are in the program's memory.
+The answers that nobody was waiting for, each until the agent reads
+it, for as long as the agent has the tool. A question still open is
+kept nowhere.
 
-The tool is `lazy`: it runs while something is asked of it, and while
-a request of its is outgoing, since an open request holds its
-container up. With none outgoing it is stopped, and the answers not
-yet read wait in the database for the next call.
+## If it does not work
 
-An answer that comes while no call waits is written as the request
-closes, in the seconds before the daemon stops an idle container.
-Where the database cannot be written then, that answer is lost with
-the container.
+| what the agent is told | why | what to do |
+|---|---|---|
+| The request is refused: it would go to nobody | `targets` reaches nobody the agent named, or nobody at all | Make the template with targets that reach them |
+| A question is never answered | Nobody it was sent to is listening for requests | Open the Diverge viewer as one of those accounts, or have the agent or tool it asks listen |
+| An open question is gone from the list | The tool or the daemon stopped | Ask again |
 
-## What it needs
-
-128 MiB of memory and 1 GiB of disk, and no network.
-
-Of the daemon, one grant to send a message to the agents it is
-attached to, one for each target, and no other:
-
-```json
-{ "agents": { "actions": ["message"], "within": "attached" } }
-{ "accounts": { "actions": ["request", "list"], "within": "any" } }
-```
-
-## Not verified
-
-The tool's tests play the daemon's part with a fake. Nothing here has
-been run against a daemon: that a request is made, delivered and
-answered through one, that the `list` action reaches exactly what the
-`request` action does, and that the message reaches the agent, are
-read from the SDK and not observed.
+Source: [github.com/divergenetwork/Requests](https://github.com/divergenetwork/Requests).
