@@ -17,7 +17,7 @@ static REGISTERED: OnceLock<(Request, Arguments)> = OnceLock::new();
 
 /// What the tool asks of the daemon:
 ///
-/// - **To send a message to the agents it is attached to**, which is
+/// - **To send a message to the agents that have it**, which is
 ///   how the agent that made a request is told its answer came while
 ///   no call of its was waiting. See [`requests`](crate::requests).
 /// - **For each target its template names, to make a request of what
@@ -38,7 +38,7 @@ fn permissions(arguments: &Arguments) -> Vec<Grant> {
 ///    person reads as the tool's start error.
 /// 2. A second registration is `409`, whatever it carries.
 /// 3. Otherwise `200`, with [`permissions`]. A tool declares no
-///    dependencies.
+///    tools.
 pub async fn register(Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {
     // Rule 1.
     let arguments = serde_json::from_value::<Arguments>(request.arguments.clone()).map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "kind": "arguments", "error": error.to_string() }))))?;

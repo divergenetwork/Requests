@@ -85,14 +85,14 @@ pub fn all() -> Vec<Tool> {
     vec![
         tool::<Nothing>(
             "list_targets",
-            "Who can be asked: the accounts, the agents, the standalone tools and the dependency tools this tool's template lets it make a request of, as the daemon has them now. An account is a person, or a program that acts as one. \
-             Answers `accounts`, each with its `identity`, whether a client is `connected` as it, and its `tags`; `agents` and `standalone_tools`, each with its `name` where it has one, its `template`, its `index` and its `tags`; and `dependency_tools`, each with its `template`, its `owner` and its `tags`. Each is stated as the `to` of `create_request` names it. \
+            "Who can be asked: the accounts, the agents and the tools this tool's template lets it make a request of, as the daemon has them now. An account is a person, or a program that acts as one. \
+             Answers `accounts`, each with its `identity`, whether a client is `connected` as it, and its `tags`; `agents`, each with its `name` where it has one, its `template`, its `index` and its `tags`; and `tools`, each with its `template`, its `owner` and its `tags`. Each is stated as the `to` of `create_request` names it. \
              At most 500 of a kind are answered, and `more_of` names the kinds that have more. Whether one of them is listening for requests now is not known: `create_request` answers who was sent a request.",
         ),
         tool::<Create>(
             "create_request",
             "Ask a question of people, agents or tools, and wait for the one answer it gets. `request` is the question, as text. \
-             `to` says whom it is made of, by any of `accounts`, each an identity; `account_tags`; `agents`, each `{\"name\": …}` or `{\"template\": …, \"index\": …}`; `agent_tags`; `standalone_tools`, each as an agent is named; `standalone_tool_tags`; `dependency_tools`, each `{\"template\": …, \"owner\": …}`; and `dependency_tool_tags`. One that is named and is not among this tool's targets is passed over, and without `to` the request is made of every target. A request that would go to nobody is refused. \
+             `to` says whom it is made of, by any of `accounts`, each an identity; `account_tags`; `agents`, each `{\"name\": …}` or `{\"template\": …, \"index\": …}`; `agent_tags`; `tools`, each `{\"template\": …, \"owner\": …}`; and `tool_tags`. One that is named and is not among this tool's targets is passed over, and without `to` the request is made of every target. A request that would go to nobody is refused. \
              The first to answer has answered it, and the others are told it is withdrawn. `wait_seconds` is how long the call waits for the answer, from 0 to 3600, and 300 where absent. \
              Where the answer comes in that time, the call answers it: a first text block, JSON with the request's `index`, its `request` and `from`, who answered, and after it the response's own content, as it was written. The request is then gone. \
              Otherwise the call answers the request's `index`, `state` `outgoing`, and `delivered_to`, who has been sent it so far. The wait running out ends nothing: the request stays outgoing until it is answered, and `wait_request` waits for it again. \
@@ -354,7 +354,7 @@ mod tests {
             *fake.targets.lock().expect("the fake") = Targets { agents: vec![Named { name: Some("helper".to_string()), template: "9f2c".to_string(), index: 0, tags: Vec::new() }], ..Targets::default() };
             assert_eq!(
                 said(call(&state, "list_targets", JsonObject::new()).await)["structuredContent"],
-                json!({ "accounts": [], "agents": [{ "name": "helper", "template": "9f2c", "index": 0, "tags": [] }], "standalone_tools": [], "dependency_tools": [] })
+                json!({ "accounts": [], "agents": [{ "name": "helper", "template": "9f2c", "index": 0, "tags": [] }], "tools": [] })
             );
             // Without `to`, of everyone; with it, of whom it says, as it says it.
             let outgoing = said(call(&state, "create_request", arguments(json!({ "request": "Deploy to production?", "wait_seconds": 0 }))).await);

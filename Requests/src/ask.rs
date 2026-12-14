@@ -29,7 +29,7 @@ use diverge_sdk::daemon::creator::Creator;
 use diverge_sdk::daemon::endpoints::requests::create;
 use diverge_sdk::daemon::endpoints::requests::create::client::request::To;
 use diverge_sdk::daemon::endpoints::agents::message;
-use diverge_sdk::daemon::endpoints::{accounts, agents, dependency_tools, standalone_tools};
+use diverge_sdk::daemon::endpoints::{accounts, agents, tools};
 use diverge_sdk::daemon::key::{self, Owner};
 use diverge_sdk::daemon::reference;
 use diverge_sdk::shared::Identity;
@@ -76,7 +76,7 @@ pub struct Account {
     pub tags: Vec<String>,
 }
 
-/// An agent or a standalone tool that can be asked.
+/// An agent that can be asked.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Named {
     /// Its name, where it has one: `{"name": …}` asks it.
@@ -90,10 +90,10 @@ pub struct Named {
     pub tags: Vec<String>,
 }
 
-/// A dependency tool that can be asked.
+/// A tool that can be asked.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Dependency {
-    /// Its dependency template, by id.
+pub struct Owned {
+    /// Its tool template, by id.
     pub template: String,
     /// Whose it is: with `template`, what asks it.
     pub owner: Owner,
@@ -108,10 +108,8 @@ pub struct Targets {
     pub accounts: Vec<Account>,
     /// The agents.
     pub agents: Vec<Named>,
-    /// The standalone tools.
-    pub standalone_tools: Vec<Named>,
-    /// The dependency tools.
-    pub dependency_tools: Vec<Dependency>,
+    /// The tools.
+    pub tools: Vec<Owned>,
     /// The kinds of which there are more than the [`LISTED`] answered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub more_of: Vec<&'static str>,
@@ -266,28 +264,13 @@ impl Ask {
             })
         };
         let agents = async { listed!(daemon, client, agents, "agents", agents::list::client::request::Frame { count, ..Default::default() }, |agent: agents::list::server::response::Agent| Named { name: agent.name, template: agent.template, index: agent.index, tags: agent.tags }) };
-        let standalone_tools = async {
-            listed!(daemon, client, standalone_tools, "standalone tools", standalone_tools::list::client::request::Frame { count, ..Default::default() }, |tool: standalone_tools::list::server::response::Tool| Named {
-                name: tool.name,
-                template: tool.template,
-                index: tool.index,
-                tags: tool.tags
-            })
-        };
-        let dependency_tools = async {
-            listed!(daemon, client, dependency_tools, "dependency tools", dependency_tools::list::client::request::Frame { count, ..Default::default() }, |tool: dependency_tools::list::server::response::Listed| Dependency {
-                template: tool.id,
-                owner: tool.owner,
-                tags: tool.tags
-            })
-        };
-        let (accounts, agents, standalone_tools, dependency_tools) = tokio::join!(accounts, agents, standalone_tools, dependency_tools);
+        let tools = async { listed!(daemon, client, tools, "tools", tools::list::client::request::Frame { count, ..Default::default() }, |tool: tools::list::server::response::Listed| Owned { template: tool.id, owner: tool.owner, tags: tool.tags }) };
+        let (accounts, agents, tools) = tokio::join!(accounts, agents, tools);
         let mut more_of = Vec::new();
         Ok(Targets {
             accounts: kept(accounts?, "accounts", &mut more_of),
             agents: kept(agents?, "agents", &mut more_of),
-            standalone_tools: kept(standalone_tools?, "standalone_tools", &mut more_of),
-            dependency_tools: kept(dependency_tools?, "dependency_tools", &mut more_of),
+            tools: kept(tools?, "tools", &mut more_of),
             more_of,
         })
     }
@@ -362,8 +345,7 @@ mod tests {
         let targets = Targets {
             accounts: vec![Account { identity: Identity { issuer: "https://identity.diverge.network".to_string(), subject: "ronald.alice".to_string() }, description: None, connected: true, tags: vec!["oncall".to_string()] }],
             agents: vec![Named { name: Some("helper".to_string()), template: "9f2c".to_string(), index: 3, tags: Vec::new() }],
-            standalone_tools: Vec::new(),
-            dependency_tools: vec![Dependency { template: "77aa".to_string(), owner: Owner::Template, tags: Vec::new() }],
+            tools: vec![Owned { template: "77aa".to_string(), owner: Owner::Template, tags: Vec::new() }],
             more_of: Vec::new(),
         };
         assert_eq!(
@@ -371,13 +353,12 @@ mod tests {
             json!({
                 "accounts": [{ "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }, "connected": true, "tags": ["oncall"] }],
                 "agents": [{ "name": "helper", "template": "9f2c", "index": 3, "tags": [] }],
-                "standalone_tools": [],
-                "dependency_tools": [{ "template": "77aa", "owner": "template", "tags": [] }],
+                "tools": [{ "template": "77aa", "owner": "template", "tags": [] }],
             })
         );
         // What is stated of each is what `to` takes of it.
-        let only: create::client::request::Only = serde_json::from_value(json!({ "accounts": [{ "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }], "agents": [{ "name": "helper" }, { "template": "9f2c", "index": 3 }], "dependency_tools": [{ "template": "77aa", "owner": "template" }] })).expect("a request's `to`");
-        assert_eq!((only.accounts.len(), only.agents.len(), only.dependency_tools.len()), (1, 2, 1));
+        let only: create::client::request::Only = serde_json::from_value(json!({ "accounts": [{ "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }], "agents": [{ "name": "helper" }, { "template": "9f2c", "index": 3 }], "tools": [{ "template": "77aa", "owner": "template" }] })).expect("a request's `to`");
+        assert_eq!((only.accounts.len(), only.agents.len(), only.tools.len()), (1, 2, 1));
     }
 
     #[test]
