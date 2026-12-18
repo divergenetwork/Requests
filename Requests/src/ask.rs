@@ -169,14 +169,15 @@ fn kept<T>(mut items: Vec<T>, kind: &'static str, more_of: &mut Vec<&'static str
 }
 
 impl Ask {
-    /// Make a request, `request` its text, of `to`: rules 1 to 3.
-    pub async fn create(&self, client: &Client, request: String, to: To) -> Result<Events, String> {
+    /// Make a request, `request` its text, of `to`, that takes an
+    /// answer where it is `respondable`: rules 1 to 3.
+    pub async fn create(&self, client: &Client, request: String, to: To, respondable: bool) -> Result<Events, String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return fake.create(request, to);
+            return fake.create(request, to, respondable);
         }
         let daemon = &self.daemon;
-        let frame = create::client::request::Frame { request: vec![ContentBlock::text(request)], to, relay: None };
+        let frame = create::client::request::Frame { request: vec![ContentBlock::text(request)], respondable, to, relay: None };
         let (mut stream, cancel) = daemon
             .open(client, "the request", |handle| {
                 let frame = frame.clone();
@@ -289,6 +290,8 @@ pub mod fake {
         pub request: String,
         /// Whom it was made of.
         pub to: To,
+        /// Whether it takes an answer.
+        pub respondable: bool,
         /// Where the test says what becomes of it. `closed()` says the
         /// request was taken back.
         pub events: mpsc::UnboundedSender<Event>,
@@ -317,12 +320,12 @@ pub mod fake {
 
     impl Fake {
         /// Make a request, or refuse it.
-        pub fn create(&self, request: String, to: To) -> Result<Events, String> {
+        pub fn create(&self, request: String, to: To, respondable: bool) -> Result<Events, String> {
             if let Some(why) = self.refusal.lock().unwrap_or_else(PoisonError::into_inner).take() {
                 return Err(why);
             }
             let (events, kept) = mpsc::unbounded_channel();
-            self.made.lock().unwrap_or_else(PoisonError::into_inner).push(Made { request, to, events });
+            self.made.lock().unwrap_or_else(PoisonError::into_inner).push(Made { request, to, respondable, events });
             Ok(kept)
         }
 

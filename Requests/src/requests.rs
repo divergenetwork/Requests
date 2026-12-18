@@ -218,7 +218,7 @@ pub async fn create(state: &Shared, request: String, to: To, asker: Option<key::
     // The database is reached before anybody is asked, so that a
     // request is not made that could be given no index.
     let instance = state.store.instance(&state.client).await?;
-    let events = state.ask.create(&state.client, request.clone(), to).await?;
+    let events = state.ask.create(&state.client, request.clone(), to, true).await?;
     // Let go here, the events are too, and the request is taken back.
     let index = store::next(instance).await?;
     let (changed, _) = watch::channel(());

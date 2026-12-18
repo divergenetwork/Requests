@@ -364,7 +364,7 @@ mod tests {
             assert_eq!(outgoing["structuredContent"]["index"], 1);
             {
                 let made = fake.made.lock().expect("the fake");
-                assert_eq!((made[0].request.as_str(), &made[0].to), ("Deploy to production?", &To::All));
+                assert_eq!((made[0].request.as_str(), &made[0].to, made[0].respondable), ("Deploy to production?", &To::All, true));
                 assert_eq!((made[1].request.as_str(), serde_json::to_value(&made[1].to).expect("JSON")), ("Ready?", json!({ "only": to })));
             }
             // An answer inside a call's wait is what the call answers.
