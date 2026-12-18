@@ -19,7 +19,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::NAME;
-use crate::requests::{self, Waited};
+use crate::requests::{self, Status, Waited};
 use crate::state::Shared;
 use crate::store::Answered;
 
@@ -49,8 +49,14 @@ pub struct Create {
     /// ones named, each by itself or by a tag. Absent, every target.
     #[serde(default)]
     pub to: Option<Only>,
+    /// Whether the request takes an answer: `true` where absent.
+    /// `false` makes one nobody answers, which stands, and the call
+    /// answers at once.
+    #[serde(default)]
+    pub respondable: Option<bool>,
     /// How many seconds the call waits for the answer: 300 where
     /// absent, 3600 at most. The request stays outgoing after them.
+    /// Not with `respondable` `false`.
     #[serde(default)]
     #[schemars(range(max = 3600))]
     pub wait_seconds: Option<u64>,
@@ -97,24 +103,25 @@ pub fn all() -> Vec<Tool> {
              Where the answer comes in that time, the call answers it: a first text block, JSON with the request's `index`, its `request` and `from`, who answered, and after it the response's own content, as it was written. The request is then gone. \
              Otherwise the call answers the request's `index`, `state` `outgoing`, and `delivered_to`, who has been sent it so far. The wait running out ends nothing: the request stays outgoing until it is answered, and `wait_request` waits for it again. \
              Where its answer comes while no call waits for it, the agent that made the request is sent a message, `Request N has received its response.` between `<Requests>` and `</Requests>`, and `read_request` reads the response. \
-             An outgoing request is kept until it is answered: where this tool or the daemon stops, it is asked again when they are back, under the same index, and whoever had been sent it is sent it again. At most 64 are outgoing at once.",
+             With `respondable` `false`, the request takes no answer: it is a notice, made of whoever `to` says, which nobody can answer. The call answers at once, its `index` and `state` `standing`, and takes no `wait_seconds`; such a request can't be waited for or read, and stands until the tool's agent is gone. \
+             An outgoing or standing request is kept until it is answered: where this tool or the daemon stops, it is asked again when they are back, under the same index, and whoever had been sent it is sent it again. At most 64, of both kinds, are outgoing at once.",
         ),
         tool::<Nothing>(
             "list_requests",
-            "Every request of this tool's that is outgoing, and every one that was answered while no call waited for it and has not been read since, as `requests`, by index: each with its `index`, its `request`, when it was `asked`, and its `state`. \
-             One that is `outgoing` has `delivered_to`, who has been sent it so far: `wait_request` waits for its answer. One that is `answered` has `from`, who answered, and `answered`, when: `read_request` reads the response, and the agent that made the request was sent a message when it came. \
+            "Every request of this tool's that is outgoing or standing, and every one that was answered while no call waited for it and has not been read since, as `requests`, by index: each with its `index`, its `request`, when it was `asked`, and its `state`. \
+             One that is `outgoing` has `delivered_to`, who has been sent it so far: `wait_request` waits for its answer. One that is `standing` takes no answer, and has `delivered_to` too. One that is `answered` has `from`, who answered, and `answered`, when: `read_request` reads the response, and the agent that made the request was sent a message when it came. \
              A request whose response a call was given is not listed, and neither is one that ended with no answer.",
         ),
         tool::<Wait>(
             "wait_request",
             "Wait for the answer to an outgoing request, by its `index`, for `wait_seconds`, from 0 to 3600, and 300 where absent. \
              Where it is answered already, or is in that time, the call answers the response as `create_request` does, and the request is then gone. Otherwise it answers the request's `index`, `state` `outgoing` and `delivered_to`, and the request stays outgoing. \
-             A request that ended with no answer while the call waited is an error that says why, and one that is not there is an error too.",
+             A request that ended with no answer while the call waited is an error that says why, and one that is not there is an error too. A `standing` request takes no answer, and can't be waited for.",
         ),
         tool::<Read>(
             "read_request",
             "Read the response to a request that was answered, by its `index`: a first text block, JSON with the request's `index`, its `request` and `from`, who answered, and after it the response's own content, as it was written. \
-             It is read once: the request is then gone, and listed no longer. A request that is outgoing has no response yet, and is an error.",
+             It is read once: the request is then gone, and listed no longer. A request that is outgoing has no response yet, and is an error, as is a `standing` one, which never has.",
         ),
     ]
 }
@@ -165,21 +172,30 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject, asker: Option
             Answer::Value(serde_json::to_value(state.ask.targets(&state.client).await?).map_err(|error| format!("who can be asked is not JSON: {error}"))?)
         }
         "create_request" => {
-            let Create { request, to, wait_seconds } = parameters(arguments)?;
+            let Create { request, to, respondable, wait_seconds } = parameters(arguments)?;
             if request.trim().is_empty() {
                 return Err("`request` is the question, and it is empty".to_string());
             }
+            let to = to.map_or(To::All, To::Only);
+            if respondable == Some(false) {
+                if wait_seconds.is_some() {
+                    return Err("`wait_seconds` is for a request that takes an answer: one with `respondable` false is answered by nobody, and the call answers at once".to_string());
+                }
+                let index = requests::create(state, request, to, false, asker).await?;
+                return Ok(Answer::Value(json!({ "index": index, "state": "standing" })));
+            }
             // Before anybody is asked: a wait that is refused makes no request.
             let limit = limit(wait_seconds)?;
-            let index = requests::create(state, request, to.map_or(To::All, To::Only), asker).await?;
+            let index = requests::create(state, request, to, true, asker).await?;
             waited(index, requests::wait(state, index, limit).await?)
         }
         "list_requests" => {
             let Nothing {} = parameters(arguments)?;
             let listed = requests::list(state).await?;
             let stated = |listed: requests::Listed| match listed.state {
-                Err(delivered_to) => json!({ "index": listed.index, "request": listed.request, "asked": time(listed.asked), "state": "outgoing", "delivered_to": delivered_to }),
-                Ok((from, answered)) => json!({ "index": listed.index, "request": listed.request, "asked": time(listed.asked), "state": "answered", "from": from, "answered": time(answered) }),
+                Status::Outgoing(delivered_to) => json!({ "index": listed.index, "request": listed.request, "asked": time(listed.asked), "state": "outgoing", "delivered_to": delivered_to }),
+                Status::Standing(delivered_to) => json!({ "index": listed.index, "request": listed.request, "asked": time(listed.asked), "state": "standing", "delivered_to": delivered_to }),
+                Status::Answered(from, answered) => json!({ "index": listed.index, "request": listed.request, "asked": time(listed.asked), "state": "answered", "from": from, "answered": time(answered) }),
             };
             Answer::Value(json!({ "requests": listed.into_iter().map(stated).collect::<Vec<_>>() }))
         }
@@ -334,6 +350,8 @@ mod tests {
                 ("create_request", json!({ "request": "ready?", "wait_seconds": 3601 })),
                 ("create_request", json!({ "request": "ready?", "wait": 5 })),
                 ("create_request", json!({ "request": "ready?", "to": { "people": ["alice"] } })),
+                ("create_request", json!({ "request": "ready?", "respondable": false, "wait_seconds": 0 })),
+                ("create_request", json!({ "request": "ready?", "respondable": "no" })),
                 ("wait_request", json!({ "index": 0, "wait_seconds": 3601 })),
                 ("wait_request", json!({})),
                 ("read_request", json!({ "index": -1 })),
@@ -431,6 +449,30 @@ mod tests {
             // An answer a call was given is told to nobody: the one message is the one above.
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(fake.told.lock().expect("the fake").len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_request_that_takes_no_answer_is_made_and_answered_at_once() {
+        run(async {
+            let Some((state, fake, _)) = faked("standing_tools").await else { return };
+            let standing = said(call(&state, "create_request", arguments(json!({ "request": "The deploy is at noon.", "respondable": false }))).await);
+            assert_eq!(standing["structuredContent"], json!({ "index": 0, "state": "standing" }));
+            assert!(!fake.made.lock().expect("the fake")[0].respondable);
+            // `true` is a request as one without it.
+            let outgoing = said(call(&state, "create_request", arguments(json!({ "request": "Ready?", "respondable": true, "wait_seconds": 0 }))).await);
+            assert_eq!(outgoing["structuredContent"], json!({ "index": 1, "state": "outgoing", "delivered_to": [] }));
+            assert!(fake.made.lock().expect("the fake")[1].respondable);
+            // It can't be waited for or read.
+            for name in ["wait_request", "read_request"] {
+                let refused = said(call(&state, name, arguments(json!({ "index": 0 }))).await);
+                assert_eq!((&refused["isError"], &refused["content"][0]["text"]), (&json!(true), &json!("request 0 takes no answer: it can't be waited for or read")), "{name}");
+            }
+            fake.say(0, Event::Delivered(alice()));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let listed = said(call(&state, "list_requests", JsonObject::new()).await)["structuredContent"]["requests"].clone();
+            assert_eq!((&listed[0]["index"], &listed[0]["state"], &listed[0]["delivered_to"][0]["identity"]["subject"]), (&json!(0), &json!("standing"), &json!("ronald.alice")));
+            assert_eq!((&listed[1]["index"], &listed[1]["state"]), (&json!(1), &json!("outgoing")));
         });
     }
 }
