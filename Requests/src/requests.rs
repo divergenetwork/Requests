@@ -4,7 +4,8 @@
 //! The rules:
 //!
 //! 1. **An outgoing request is kept in the database**, with all it
-//!    takes to make it again, until it is answered or ended for good:
+//!    takes to make it again, until it is answered, retracted or ended
+//!    for good:
 //!    see [`store`](crate::store). While the container lives, it is in
 //!    memory too.
 //! 2. **A request the daemon lets go is made again.** The daemon keeps
@@ -27,17 +28,21 @@
 //!    is then sent a message**, [`notice`], since no call of its is
 //!    there to be given the answer. A request that no agent made, a
 //!    person's through the daemon, is nobody's to tell.
-//! 6. **A request ends with no answer only where the daemon refuses to
-//!    make it again for good**: it would go to nobody, or the tool may
-//!    ask nobody. It is then gone, and kept no longer, and whoever is
-//!    waiting for it is told why.
+//! 6. **A request ends with no answer only where it is retracted, or
+//!    the daemon refuses to make it again for good**: it would go to
+//!    nobody, or the tool may ask nobody. It is then gone, and kept no
+//!    longer, and whoever is waiting for it is told why.
 //! 7. **A request that takes no answer stands**, made of whoever it
 //!    is made of, and is answered by nobody. It is kept, and made
 //!    again, as any outgoing request is, and has no answer to wait for
 //!    or read.
-//! 8. **At most [`MOST`] are outgoing at once**, of both kinds.
-//! 9. **A request is known by its index**, which the database draws,
-//!    and no index names two requests: see [`store`](crate::store).
+//! 8. **A request that is outgoing or standing may be retracted**:
+//!    [`retract`]. The daemon withdraws it from everyone it was sent
+//!    to, and nobody can answer it after. One that was answered is not
+//!    retracted: its answer is there to read.
+//! 9. **At most [`MOST`] are outgoing at once**, of both kinds.
+//! 10. **A request is known by its index**, which the database draws,
+//!     and no index names two requests: see [`store`](crate::store).
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -54,7 +59,7 @@ use crate::ask::{Event, Events, Refused};
 use crate::state::Shared;
 use crate::store::{self, Answered, Outgoing};
 
-/// How many requests are outgoing at most: rule 8.
+/// How many requests are outgoing at most: rule 9.
 pub const MOST: usize = 64;
 
 /// How many times keeping an answer, or forgetting a request, is
@@ -160,7 +165,7 @@ impl Requests {
 }
 
 /// A request that is being made: counted as outgoing until it is one,
-/// or is not to be. Rule 8.
+/// or is not to be. Rule 9.
 struct Making<'a>(&'a Requests);
 
 impl Drop for Making<'_> {
@@ -236,9 +241,19 @@ pub struct Listed {
     pub state: Status,
 }
 
-/// That no request has `index`, and what that may mean: rules 4 and 6.
+/// That no request has `index`, and what that may mean: rules 4, 6
+/// and 8.
 fn none(index: u64) -> String {
-    format!("no request has index {index}: none was made with it, its response was read already, or it ended with no answer")
+    format!("no request has index {index}: none was made with it, its response was read already, it was retracted, or it ended with no answer")
+}
+
+/// Why a request that was retracted ended, as whoever waited for it is
+/// told: rule 8.
+const RETRACTED: &str = "`retract_request` took it back";
+
+/// That request `index` was answered, and so is not retracted: rule 8.
+fn answered(index: u64) -> String {
+    format!("request {index} was answered: `read_request` reads it")
 }
 
 /// That request `index` ended with no answer: rule 6.
@@ -248,7 +263,7 @@ fn ended(index: u64, why: &str) -> String {
 
 /// That request `index` takes no answer: rule 7.
 fn standing(index: u64) -> String {
-    format!("request {index} takes no answer: it can't be waited for or read")
+    format!("request {index} takes no answer: it can't be waited for or read. `retract_request` takes it back")
 }
 
 /// What the agent that made request `index` is sent where its answer
@@ -259,9 +274,9 @@ pub fn notice(index: u64) -> String {
 
 /// Make a request of `to`, one that takes an answer where it is
 /// `respondable`, for `asker`, the agent that asks for it where one
-/// does, and answer its index: rules 1, 7, 8 and 9.
+/// does, and answer its index: rules 1, 7, 9 and 10.
 pub async fn create(state: &Shared, request: String, to: To, respondable: bool, asker: Option<key::Agent>) -> Result<u64, String> {
-    // Rule 8.
+    // Rule 9.
     let _making = {
         let mut inner = state.requests.lock();
         let outgoing = inner.entries.values().filter(|entry| entry.open()).count() + inner.making;
@@ -312,10 +327,22 @@ pub async fn resume(state: Shared) {
     }
 }
 
-/// Follow a request to its end: rules 2 to 7.
+/// Follow a request to its end: rules 2 to 8. One that is retracted
+/// is followed no longer, and its events are let go, which takes it
+/// back.
 async fn follow(state: Shared, index: u64, mut events: Events) {
+    let Some(mut changed) = state.requests.lock().entries.get(&index).map(|entry| entry.changed.subscribe()) else { return };
     loop {
-        let event = events.recv().await.unwrap_or_else(|| Event::Ended("the request was let go".to_string()));
+        let event = tokio::select! {
+            event = events.recv() => event.unwrap_or_else(|| Event::Ended("the request was let go".to_string())),
+            // Rule 8. An error is the request gone from memory.
+            _ = changed.changed() => {
+                if state.requests.lock().entries.get(&index).is_some_and(Entry::open) {
+                    continue;
+                }
+                return;
+            }
+        };
         // Whether the answer is to be kept, where there is one.
         let answered = {
             let mut inner = state.requests.lock();
@@ -407,6 +434,47 @@ async fn forget(state: &Shared, index: u64) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Retract request `index`, which is outgoing or standing: rule 8. It
+/// is kept no longer, then taken out of memory, or where calls wait for
+/// it, ended, and they are told; its follower lets its events go, and
+/// so the daemon withdraws it.
+pub async fn retract(state: &Shared, index: u64) -> Result<(), String> {
+    let found = state.requests.lock().entries.get(&index).map(|entry| match entry.phase {
+        Phase::Outgoing | Phase::Standing => Ok(()),
+        Phase::Answered { handed: false, .. } => Err(answered(index)),
+        // Read, or ended: it is gone.
+        Phase::Answered { handed: true, .. } | Phase::Ended(_) => Err(none(index)),
+    });
+    match found {
+        Some(found) => found?,
+        // Not in memory: answered and kept, or nothing.
+        None => {
+            let instance = state.store.instance(&state.client).await?;
+            let unread = store::unread(instance).await?;
+            return Err(if unread.iter().any(|kept| kept.index == index) { answered(index) } else { none(index) });
+        }
+    }
+    // Forgotten first: where the database cannot be written, nothing is
+    // retracted, and the agent is told so.
+    store::forget(state.store.instance(&state.client).await?, index).await?;
+    let mut inner = state.requests.lock();
+    let Some(entry) = inner.entries.get_mut(&index) else { return Err(none(index)) };
+    match entry.phase {
+        Phase::Outgoing | Phase::Standing => {
+            if entry.waiting == 0 {
+                inner.entries.remove(&index);
+            } else {
+                entry.phase = Phase::Ended(RETRACTED.to_string());
+                entry.changed.send_replace(());
+            }
+            Ok(())
+        }
+        // Answered meanwhile.
+        Phase::Answered { handed: false, .. } => Err(answered(index)),
+        Phase::Answered { handed: true, .. } | Phase::Ended(_) => Err(none(index)),
     }
 }
 
@@ -792,6 +860,44 @@ mod tests {
     }
 
     #[test]
+    fn a_request_retracted_is_taken_back_and_gone() {
+        run(async {
+            let Some((state, fake, _)) = state("retracted").await else { return };
+            let closed = |at: usize| fake.made.lock().expect("the fake")[at].events.is_closed();
+            // Rule 8: an outgoing request, while a call waits for it: the call is told, and the daemon withdraws it.
+            let index = create(&state, "anyone?".to_string(), To::All, true, None).await.expect("made");
+            let waiting = tokio::spawn({ let state = state.clone(); async move { wait(&state, index, LONG).await } });
+            until("a waiter", async || state.requests.lock().entries.get(&index).is_some_and(|entry| entry.waiting == 1)).await;
+            assert_eq!(retract(&state, index).await, Ok(()));
+            assert_eq!(waiting.await.expect("waited"), Err(ended(index, RETRACTED)));
+            until("the request taken back", async || closed(0)).await;
+            assert!(state.requests.lock().entries.is_empty());
+            assert!(remembered(&state).await.is_empty());
+            assert_eq!(retract(&state, index).await, Err(none(index)));
+            // A standing request, with nobody waiting: gone at once.
+            let index = create(&state, "The deploy is at noon.".to_string(), To::All, false, None).await.expect("made");
+            assert_eq!(retract(&state, index).await, Ok(()));
+            until("the request taken back", async || closed(1)).await;
+            assert_eq!(list(&state).await, Ok(Vec::new()));
+            assert!(remembered(&state).await.is_empty());
+            // One the daemon let go is not made again once it is retracted.
+            let index = create(&state, "still there?".to_string(), To::All, true, None).await.expect("made");
+            fake.say(2, Event::Ended("the daemon let the request go".to_string()));
+            assert_eq!(retract(&state, index).await, Ok(()));
+            tokio::time::sleep(FIRST + Duration::from_millis(500)).await;
+            assert_eq!(fake.count(), 3);
+            // One that was answered is not retracted, in memory or kept, and is read as ever.
+            let index = create(&state, "ready?".to_string(), To::All, true, None).await.expect("made");
+            fake.say(3, yes());
+            until("the answer kept", async || !state.requests.lock().entries.contains_key(&index)).await;
+            assert_eq!(retract(&state, index).await, Err(answered(index)));
+            assert!(answered(index).contains("`read_request` reads it"));
+            assert_eq!(read(&state, index).await.map(|answered| answered.request), Ok("ready?".to_string()));
+            assert_eq!(retract(&state, 99).await, Err(none(99)));
+        });
+    }
+
+    #[test]
     fn the_requests_kept_are_made_again_as_the_container_starts() {
         run(async {
             let Some((first, refusing, url)) = state("resumed").await else { return };
@@ -857,7 +963,7 @@ mod tests {
             for index in 0..MOST as u64 {
                 assert_eq!(create(&state, "one more".to_string(), To::All, index % 2 == 0, None).await, Ok(index));
             }
-            // Rule 8.
+            // Rule 9.
             assert!(create(&state, "one too many".to_string(), To::All, true, None).await.expect_err("refused").contains("64 requests are outgoing"));
             assert_eq!(fake.made.lock().expect("the fake").len(), MOST);
             // One answered makes room for one.

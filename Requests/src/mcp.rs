@@ -24,7 +24,7 @@ use crate::state::Shared;
 use crate::store::Answered;
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 5] = ["list_targets", "create_request", "list_requests", "wait_request", "read_request"];
+pub const NAMES: [&str; 6] = ["list_targets", "create_request", "list_requests", "wait_request", "read_request", "retract_request"];
 
 /// How long a call waits for an answer at most, in seconds.
 pub const LONGEST: u64 = 3600;
@@ -83,6 +83,14 @@ pub struct Read {
     pub index: u64,
 }
 
+/// What `retract_request` takes.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Retract {
+    /// The request's index.
+    pub index: u64,
+}
+
 /// Every tool, as `tools/list` states them.
 ///
 /// A description is what an agent reads to decide whether to call the
@@ -103,8 +111,8 @@ pub fn all() -> Vec<Tool> {
              Where the answer comes in that time, the call answers it: a first text block, JSON with the request's `index`, its `request` and `from`, who answered, and after it the response's own content, as it was written. The request is then gone. \
              Otherwise the call answers the request's `index`, `state` `outgoing`, and `delivered_to`, who has been sent it so far. The wait running out ends nothing: the request stays outgoing until it is answered, and `wait_request` waits for it again. \
              Where its answer comes while no call waits for it, the agent that made the request is sent a message, `Request N has received its response.` between `<Requests>` and `</Requests>`, and `read_request` reads the response. \
-             With `respondable` `false`, the request takes no answer: it is a notice, made of whoever `to` says, which nobody can answer. The call answers at once, its `index` and `state` `standing`, and takes no `wait_seconds`; such a request can't be waited for or read, and stands until the tool's agent is gone. \
-             An outgoing or standing request is kept until it is answered: where this tool or the daemon stops, it is asked again when they are back, under the same index, and whoever had been sent it is sent it again. At most 64, of both kinds, are outgoing at once.",
+             With `respondable` `false`, the request takes no answer: it is a notice, made of whoever `to` says, which nobody can answer. The call answers at once, its `index` and `state` `standing`, and takes no `wait_seconds`; such a request can't be waited for or read, and stands until `retract_request` takes it back. \
+             An outgoing or standing request is kept until it is answered or retracted: where this tool or the daemon stops, it is asked again when they are back, under the same index, and whoever had been sent it is sent it again. At most 64, of both kinds, are outgoing at once.",
         ),
         tool::<Nothing>(
             "list_requests",
@@ -122,6 +130,11 @@ pub fn all() -> Vec<Tool> {
             "read_request",
             "Read the response to a request that was answered, by its `index`: a first text block, JSON with the request's `index`, its `request` and `from`, who answered, and after it the response's own content, as it was written. \
              It is read once: the request is then gone, and listed no longer. A request that is outgoing has no response yet, and is an error, as is a `standing` one, which never has.",
+        ),
+        tool::<Retract>(
+            "retract_request",
+            "Take back a request that is outgoing or standing, by its `index`: it is withdrawn from everyone it was sent to, nobody can answer it any more, and it is gone, listed no longer and asked no more. A call waiting for its answer is told it was taken back. \
+             Answers its `index` and `retracted` `true`. A request that was answered is not taken back, and is an error: `read_request` reads its response.",
         ),
     ]
 }
@@ -206,6 +219,11 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject, asker: Option
         "read_request" => {
             let Read { index } = parameters(arguments)?;
             Answer::Response(requests::read(state, index).await?)
+        }
+        "retract_request" => {
+            let Retract { index } = parameters(arguments)?;
+            requests::retract(state, index).await?;
+            Answer::Value(json!({ "index": index, "retracted": true }))
         }
         _ => return Err(format!("there is no tool named {name}")),
     })
@@ -355,6 +373,8 @@ mod tests {
                 ("wait_request", json!({ "index": 0, "wait_seconds": 3601 })),
                 ("wait_request", json!({})),
                 ("read_request", json!({ "index": -1 })),
+                ("retract_request", json!({})),
+                ("retract_request", json!({ "index": 0, "all": true })),
                 ("list_requests", json!({ "all": true })),
                 ("list_targets", json!({ "kind": "agents" })),
             ] {
@@ -466,13 +486,19 @@ mod tests {
             // It can't be waited for or read.
             for name in ["wait_request", "read_request"] {
                 let refused = said(call(&state, name, arguments(json!({ "index": 0 }))).await);
-                assert_eq!((&refused["isError"], &refused["content"][0]["text"]), (&json!(true), &json!("request 0 takes no answer: it can't be waited for or read")), "{name}");
+                assert_eq!((&refused["isError"], &refused["content"][0]["text"]), (&json!(true), &json!("request 0 takes no answer: it can't be waited for or read. `retract_request` takes it back")), "{name}");
             }
             fake.say(0, Event::Delivered(alice()));
             tokio::time::sleep(Duration::from_millis(200)).await;
             let listed = said(call(&state, "list_requests", JsonObject::new()).await)["structuredContent"]["requests"].clone();
             assert_eq!((&listed[0]["index"], &listed[0]["state"], &listed[0]["delivered_to"][0]["identity"]["subject"]), (&json!(0), &json!("standing"), &json!("ronald.alice")));
             assert_eq!((&listed[1]["index"], &listed[1]["state"]), (&json!(1), &json!("outgoing")));
+            // Retracted, each is gone; again, it is not there.
+            for index in [0, 1] {
+                assert_eq!(said(call(&state, "retract_request", arguments(json!({ "index": index }))).await)["structuredContent"], json!({ "index": index, "retracted": true }));
+            }
+            assert_eq!(said(call(&state, "list_requests", JsonObject::new()).await)["structuredContent"], json!({ "requests": [] }));
+            assert_eq!(call(&state, "retract_request", arguments(json!({ "index": 0 }))).await.is_error, Some(true));
         });
     }
 }
