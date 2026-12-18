@@ -1939,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "requests"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "axum",
  "chrono",
