@@ -1,5 +1,5 @@
-//! What is kept, in the tool's database: the answers nobody was
-//! waiting for, and where the indices have got to.
+//! What is kept, in the tool's database: the outgoing requests, the
+//! answers nobody was waiting for, and where the indices have got to.
 //!
 //! The proxy beside the program serves it Postgres on the loopback, in
 //! three scopes. One is used here: **`Instance`**, this Requests'
@@ -12,15 +12,19 @@
 //!    database: a container that starts again goes on from where the
 //!    last one stopped, so an index an agent still holds never comes
 //!    to name another request.
-//! 2. **Only an answer is kept, and only one nobody was waiting for.**
-//!    A request that is outgoing is in the program's memory and
-//!    nowhere else: see [`requests`](crate::requests).
+//! 2. **An outgoing request is kept until it is answered, retracted
+//!    or ended for good**, with all it takes to make it again: what
+//!    was asked, of whom, whether it takes an answer, and for which
+//!    agent. **An answer nobody was waiting for is kept until it is
+//!    read.** See [`requests`](crate::requests).
 //! 3. **An answer is read once.** Reading it removes it, in the one
 //!    statement that reads it: of two that read at once, one has it.
 
 use chrono::{DateTime, Utc};
 use diverge_sdk::container_proxy::inside::{Client, Scope};
 use diverge_sdk::daemon::creator::Creator;
+use diverge_sdk::daemon::endpoints::requests::create::client::request::To;
+use diverge_sdk::daemon::key;
 use rmcp::model::ContentBlock;
 use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::types::Json;
@@ -36,6 +40,28 @@ pub const INDICES: &str = "create sequence if not exists request_indices minvalu
 /// The answers nobody was waiting for, each by its request's index:
 /// rules 2 and 3.
 pub const RESPONSES: &str = r#"create table if not exists responses ("index" bigint primary key, request text not null, asked timestamptz not null, response jsonb not null, answered_by jsonb not null, answered timestamptz not null)"#;
+
+/// The outgoing requests, each by its index, with all it takes to make
+/// it again: rule 2.
+pub const OUTGOING: &str = r#"create table if not exists outgoing ("index" bigint primary key, request text not null, "to" jsonb not null, respondable bool not null, asker jsonb, asked timestamptz not null)"#;
+
+/// A request that is outgoing: all it takes to make it again.
+#[cfg_attr(not(test), expect(dead_code, reason = "requests are kept from the next change"))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outgoing {
+    /// The request's index.
+    pub index: u64,
+    /// What was asked.
+    pub request: String,
+    /// Whom it was made of.
+    pub to: To,
+    /// Whether it takes an answer.
+    pub respondable: bool,
+    /// The agent that made it, where an agent did.
+    pub asker: Option<key::Agent>,
+    /// When it was asked.
+    pub asked: DateTime<Utc>,
+}
 
 /// A request that was answered: what was asked, and the answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,7 +111,7 @@ impl Store {
                 let mut attempt = 1;
                 loop {
                     let ensured = async {
-                        for statement in [INDICES, RESPONSES] {
+                        for statement in [INDICES, RESPONSES, OUTGOING] {
                             sqlx::query(statement).execute(&pool).await?;
                         }
                         Ok::<_, sqlx::Error>(())
@@ -123,6 +149,54 @@ pub async fn keep(instance: &PgPool, answered: &Answered) -> Result<(), String> 
         .await
         .map_err(failed)?;
     Ok(())
+}
+
+/// Keep an outgoing request: rule 2. One that is kept already is left
+/// as it is.
+#[cfg_attr(not(test), expect(dead_code, reason = "requests are kept from the next change"))]
+pub async fn remember(instance: &PgPool, outgoing: &Outgoing) -> Result<(), String> {
+    let index = i64::try_from(outgoing.index).map_err(|_| "the index is too large to keep".to_string())?;
+    sqlx::query(r#"insert into outgoing ("index", request, "to", respondable, asker, asked) values ($1, $2, $3, $4, $5, $6) on conflict ("index") do nothing"#)
+        .bind(index)
+        .bind(&outgoing.request)
+        .bind(Json(&outgoing.to))
+        .bind(outgoing.respondable)
+        .bind(outgoing.asker.as_ref().map(Json))
+        .bind(outgoing.asked)
+        .execute(instance)
+        .await
+        .map_err(failed)?;
+    Ok(())
+}
+
+/// Keep the outgoing request `index` no longer: it was answered,
+/// retracted or ended for good. Rule 2.
+#[cfg_attr(not(test), expect(dead_code, reason = "requests are kept from the next change"))]
+pub async fn forget(instance: &PgPool, index: u64) -> Result<(), String> {
+    let Ok(index) = i64::try_from(index) else { return Ok(()) };
+    sqlx::query(r#"delete from outgoing where "index" = $1"#).bind(index).execute(instance).await.map_err(failed)?;
+    Ok(())
+}
+
+/// Every outgoing request kept, by index: rule 2.
+#[cfg_attr(not(test), expect(dead_code, reason = "requests are kept from the next change"))]
+pub async fn outgoing(instance: &PgPool) -> Result<Vec<Outgoing>, String> {
+    let rows = sqlx::query(r#"select "index", request, "to", respondable, asker, asked from outgoing order by "index""#).fetch_all(instance).await.map_err(failed)?;
+    rows.iter()
+        .map(|row| {
+            let index: i64 = row.try_get("index").map_err(failed)?;
+            let Json(to): Json<To> = row.try_get("to").map_err(failed)?;
+            let asker: Option<Json<key::Agent>> = row.try_get("asker").map_err(failed)?;
+            Ok(Outgoing {
+                index: u64::try_from(index).map_err(|_| "an outgoing request is kept under an index below 0".to_string())?,
+                request: row.try_get("request").map_err(failed)?,
+                to,
+                respondable: row.try_get("respondable").map_err(failed)?,
+                asker: asker.map(|Json(asker)| asker),
+                asked: row.try_get("asked").map_err(failed)?,
+            })
+        })
+        .collect()
 }
 
 /// A row, read as the answer it is.
@@ -214,6 +288,44 @@ mod tests {
             assert_eq!(take(instance, 2).await, Ok(None));
             assert_eq!(take(instance, 7).await, Ok(None));
             assert_eq!(unread(instance).await, Ok(vec![answered(0, "no")]));
+        });
+    }
+
+    fn outgoing_request(index: u64, respondable: bool, asker: Option<key::Agent>) -> Outgoing {
+        Outgoing {
+            index,
+            request: format!("question {index}"),
+            to: serde_json::from_value(json!({ "only": { "agent_tags": ["oncall"] } })).expect("a request's `to`"),
+            respondable,
+            asker,
+            asked: Utc.with_ymd_and_hms(2026, 12, 10, 9, 0, 0).single().expect("a time"),
+        }
+    }
+
+    /// Against a real database, as above.
+    #[test]
+    fn an_outgoing_request_is_kept_until_it_is_forgotten() {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime").block_on(async {
+            let Some(url) = fresh("outgoing").await else { return };
+            let client = Client::default();
+            let store = Store::at(url.clone());
+            let instance = store.instance(&client).await.expect("the database");
+            let helper: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent");
+            // Rule 2: kept, and kept once, with all it takes to make it again.
+            assert_eq!(outgoing(instance).await, Ok(Vec::new()));
+            remember(instance, &outgoing_request(1, false, None)).await.expect("kept");
+            remember(instance, &outgoing_request(0, true, Some(helper.clone()))).await.expect("kept");
+            remember(instance, &Outgoing { request: "another question".to_string(), ..outgoing_request(1, true, None) }).await.expect("left as it is");
+            assert_eq!(outgoing(instance).await, Ok(vec![outgoing_request(0, true, Some(helper.clone())), outgoing_request(1, false, None)]));
+            // A container that starts again finds them.
+            let again = Store::at(url);
+            let instance = again.instance(&client).await.expect("the database");
+            assert_eq!(outgoing(instance).await.map(|kept| kept.len()), Ok(2));
+            // Forgotten, it is kept no longer; forgetting it again is nothing.
+            forget(instance, 0).await.expect("forgotten");
+            forget(instance, 0).await.expect("forgotten");
+            forget(instance, 7).await.expect("forgotten");
+            assert_eq!(outgoing(instance).await, Ok(vec![outgoing_request(1, false, None)]));
         });
     }
 }
