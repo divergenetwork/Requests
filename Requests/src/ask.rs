@@ -11,7 +11,9 @@
 //!
 //! 1. **A request that is refused is an error, and nothing more.** The
 //!    daemon refuses one that would go to nobody, and one from a tool
-//!    that may ask nobody.
+//!    that may ask nobody: those are refused **for good**, since the
+//!    same request made again is refused again. Any other failure, the
+//!    daemon's or the connection's, is **for now**.
 //! 2. **A request that is made has exactly one end**: its answer, or
 //!    why there will be none. Before it, each party the daemon sends
 //!    it to is told, once.
@@ -61,6 +63,34 @@ pub enum Event {
 
 /// What becomes of one request, as it happens: rules 2 and 3.
 pub type Events = mpsc::UnboundedReceiver<Event>;
+
+/// Why a request was not made: rule 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refused {
+    /// Why, as an agent reads it.
+    pub why: String,
+    /// Whether the same request made again is refused again.
+    pub for_good: bool,
+}
+
+impl Refused {
+    /// Refused by the daemon: made again, it is refused again.
+    pub fn for_good(why: impl Into<String>) -> Refused {
+        Refused { why: why.into(), for_good: true }
+    }
+
+    /// A failure, which made again may not be.
+    pub fn for_now(why: impl Into<String>) -> Refused {
+        Refused { why: why.into(), for_good: false }
+    }
+}
+
+impl From<Refused> for String {
+    /// Why, and no more.
+    fn from(refused: Refused) -> String {
+        refused.why
+    }
+}
 
 /// An account that can be asked.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -171,7 +201,7 @@ fn kept<T>(mut items: Vec<T>, kind: &'static str, more_of: &mut Vec<&'static str
 impl Ask {
     /// Make a request, `request` its text, of `to`, that takes an
     /// answer where it is `respondable`: rules 1 to 3.
-    pub async fn create(&self, client: &Client, request: String, to: To, respondable: bool) -> Result<Events, String> {
+    pub async fn create(&self, client: &Client, request: String, to: To, respondable: bool) -> Result<Events, Refused> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
             return fake.create(request, to, respondable);
@@ -183,16 +213,17 @@ impl Ask {
                 let frame = frame.clone();
                 async move { create::client::execute::execute(&handle, &frame).await }
             })
-            .await?;
+            .await
+            .map_err(Refused::for_now)?;
         // Rule 1: made, or refused, is what the daemon says first.
         match stream.next().await {
             Some(Ok(create::server::response::Frame::Created(_))) => {}
-            Some(Ok(create::server::response::Frame::Forbidden)) => return Err("this tool may ask nobody: its template names no target".to_string()),
-            Some(Ok(create::server::response::Frame::NoRecipient)) => return Err("the request would go to nobody: nobody it is made of is among this tool's targets. `list_targets` answers who can be asked".to_string()),
-            Some(Ok(create::server::response::Frame::Error(error))) => return Err(format!("the daemon could not make the request: {}", error.0)),
-            Some(Ok(_)) => return Err("the daemon answered a request with something other than whether it was made".to_string()),
-            Some(Err(error)) => return Err(format!("the daemon did not say whether the request was made: {error}")),
-            None => return Err("the daemon ended the request before it was made".to_string()),
+            Some(Ok(create::server::response::Frame::Forbidden)) => return Err(Refused::for_good("this tool may ask nobody: its template names no target")),
+            Some(Ok(create::server::response::Frame::NoRecipient)) => return Err(Refused::for_good("the request would go to nobody: nobody it is made of is among this tool's targets. `list_targets` answers who can be asked")),
+            Some(Ok(create::server::response::Frame::Error(error))) => return Err(Refused::for_now(format!("the daemon could not make the request: {}", error.0))),
+            Some(Ok(_)) => return Err(Refused::for_now("the daemon answered a request with something other than whether it was made")),
+            Some(Err(error)) => return Err(Refused::for_now(format!("the daemon did not say whether the request was made: {error}"))),
+            None => return Err(Refused::for_now("the daemon ended the request before it was made")),
         }
         let (events, kept) = mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -280,6 +311,7 @@ impl Ask {
 /// The daemon's part, played by a test.
 #[cfg(test)]
 pub mod fake {
+    use std::collections::VecDeque;
     use std::sync::{Mutex, PoisonError};
 
     use super::*;
@@ -303,8 +335,9 @@ pub mod fake {
     pub struct Fake {
         /// Every request made, in order.
         pub made: Mutex<Vec<Made>>,
-        /// What the next request is refused with, where it is to be.
-        pub refusal: Mutex<Option<String>>,
+        /// What the next requests are refused with, in order: one
+        /// each, until there are none.
+        pub refusals: Mutex<VecDeque<Refused>>,
         /// Who can be asked.
         pub targets: Mutex<Targets>,
         /// Every agent told something, and what, in order.
@@ -320,13 +353,24 @@ pub mod fake {
 
     impl Fake {
         /// Make a request, or refuse it.
-        pub fn create(&self, request: String, to: To, respondable: bool) -> Result<Events, String> {
-            if let Some(why) = self.refusal.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                return Err(why);
+        pub fn create(&self, request: String, to: To, respondable: bool) -> Result<Events, Refused> {
+            if let Some(refused) = self.refusals.lock().unwrap_or_else(PoisonError::into_inner).pop_front() {
+                return Err(refused);
             }
             let (events, kept) = mpsc::unbounded_channel();
             self.made.lock().unwrap_or_else(PoisonError::into_inner).push(Made { request, to, respondable, events });
             Ok(kept)
+        }
+
+        /// Refuse the next request with `refused`, after those that are
+        /// to be refused already.
+        pub fn refuse(&self, refused: Refused) {
+            self.refusals.lock().unwrap_or_else(PoisonError::into_inner).push_back(refused);
+        }
+
+        /// How many requests were made.
+        pub fn count(&self) -> usize {
+            self.made.lock().unwrap_or_else(PoisonError::into_inner).len()
         }
 
         /// Say what becomes of the request made `at`th.

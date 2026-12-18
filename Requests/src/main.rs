@@ -82,7 +82,7 @@ async fn serve() {
     sessions.session_config.init_timeout = None;
     let served = state.clone();
     let mcp = StreamableHttpService::new(move || Ok(mcp::Server(served.clone())), Arc::new(sessions), StreamableHttpServerConfig::default());
-    let app = axum::Router::new().route("/register", axum::routing::post(register::register)).nest_service("/mcp", mcp);
+    let app = axum::Router::new().route("/register", axum::routing::post(register::register)).nest_service("/mcp", mcp).with_state(state);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", diverge_sdk::container_proxy::inside::port())).await.expect("the port could not be bound");
     axum::serve(listener, app).await.expect("the server stopped unexpectedly");
 }

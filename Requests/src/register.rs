@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 
 use axum::Json;
+use axum::extract::State;
 use axum::http::StatusCode;
 use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::container_proxy::inside::register::response::Response;
@@ -11,6 +12,8 @@ use diverge_sdk::shared::permission::{Grant, agents};
 use serde_json::{Value, json};
 
 use crate::arguments::Arguments;
+use crate::requests;
+use crate::state::Shared;
 
 /// The one registration: the request, and its arguments as read.
 static REGISTERED: OnceLock<(Request, Arguments)> = OnceLock::new();
@@ -39,7 +42,11 @@ fn permissions(arguments: &Arguments) -> Vec<Grant> {
 /// 2. A second registration is `409`, whatever it carries.
 /// 3. Otherwise `200`, with [`permissions`]. A tool declares no
 ///    tools.
-pub async fn register(Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {
+/// 4. **The outgoing requests kept are made again**, once:
+///    [`resume`](requests::resume). The daemon serves what the program
+///    asks once the registration is done, so they are asked for at
+///    once, and made when it is.
+pub async fn register(State(state): State<Shared>, Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {
     // Rule 1.
     let arguments = serde_json::from_value::<Arguments>(request.arguments.clone()).map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "kind": "arguments", "error": error.to_string() }))))?;
     let permissions = permissions(&arguments);
@@ -47,6 +54,8 @@ pub async fn register(Json(request): Json<Request>) -> Result<(StatusCode, Json<
     if REGISTERED.set((request, arguments)).is_err() {
         return Err((StatusCode::CONFLICT, Json(json!({ "kind": "registered", "error": "already registered, and it never changes" }))));
     }
+    // Rule 4.
+    tokio::spawn(requests::resume(state));
     // Rule 3.
     Ok((StatusCode::OK, Json(Response { dependencies: Vec::new(), permissions })))
 }

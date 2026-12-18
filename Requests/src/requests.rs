@@ -3,16 +3,23 @@
 //!
 //! The rules:
 //!
-//! 1. **An outgoing request is in memory, and nowhere else.** The
-//!    daemon keeps one only while this tool's scope for it is open, so
-//!    one that the tool's or the daemon's stop ended is gone, and
-//!    nothing of it is kept.
-//! 2. **A wait running out ends nothing.** The request stays outgoing,
+//! 1. **An outgoing request is kept in the database**, with all it
+//!    takes to make it again, until it is answered or ended for good:
+//!    see [`store`](crate::store). While the container lives, it is in
+//!    memory too.
+//! 2. **A request the daemon lets go is made again.** The daemon keeps
+//!    one only while this tool's scope for it is open, so it lets one
+//!    go when it stops or the connection to it is lost. The request is
+//!    then made again, as it was, under the same index, trying again
+//!    after [`FIRST`] and twice as long each time after, [`LAST`] at
+//!    most; whoever is waiting for it keeps waiting. As the container
+//!    starts, every request kept is made again: [`resume`].
+//! 3. **A wait running out ends nothing.** The request stays outgoing,
 //!    and may be waited for again.
-//! 3. **An answer goes to whoever is waiting, and is then gone.**
+//! 4. **An answer goes to whoever is waiting, and is then gone.**
 //!    Every call waiting for the request when its answer comes is
-//!    handed it.
-//! 4. **An answer nobody is waiting for is kept in the database**,
+//!    handed it. Answered, the request is kept no longer.
+//! 5. **An answer nobody is waiting for is kept in the database**,
 //!    until it is read, once. It is kept too where every call that
 //!    waited went before it could be handed the answer. Where the
 //!    database cannot be written, the answer stays in memory, for as
@@ -20,10 +27,12 @@
 //!    is then sent a message**, [`notice`], since no call of its is
 //!    there to be given the answer. A request that no agent made, a
 //!    person's through the daemon, is nobody's to tell.
-//! 5. **A request that ends with no answer is gone.** Whoever is
+//! 6. **A request ends with no answer only where the daemon refuses to
+//!    make it again for good**: it would go to nobody, or the tool may
+//!    ask nobody. It is then gone, and kept no longer, and whoever is
 //!    waiting for it is told why.
-//! 6. **At most [`MOST`] are outgoing at once.**
-//! 7. **A request is known by its index**, which the database draws,
+//! 7. **At most [`MOST`] are outgoing at once.**
+//! 8. **A request is known by its index**, which the database draws,
 //!    and no index names two requests: see [`store`](crate::store).
 
 use std::collections::BTreeMap;
@@ -37,15 +46,23 @@ use diverge_sdk::daemon::key;
 use rmcp::model::ContentBlock;
 use tokio::sync::watch;
 
-use crate::ask::{Event, Events};
+use crate::ask::{Event, Events, Refused};
 use crate::state::Shared;
-use crate::store::{self, Answered};
+use crate::store::{self, Answered, Outgoing};
 
-/// How many requests are outgoing at most: rule 6.
+/// How many requests are outgoing at most: rule 7.
 pub const MOST: usize = 64;
 
-/// How many times keeping an answer is tried: rule 4.
+/// How many times keeping an answer, or forgetting a request, is
+/// tried: rules 4 to 6.
 const KEPT: u32 = 3;
+
+/// How long a request the daemon let go waits before it is made again:
+/// rule 2.
+pub const FIRST: Duration = Duration::from_secs(1);
+
+/// How long it waits at most, however many tries failed: rule 2.
+pub const LAST: Duration = Duration::from_secs(30);
 
 /// Where an outgoing request has got to.
 enum Phase {
@@ -65,10 +82,14 @@ enum Phase {
     Ended(String),
 }
 
-/// One request, in memory: rule 1.
+/// One request, in memory.
 struct Entry {
     /// What was asked.
     request: String,
+    /// Whom it was made of.
+    to: To,
+    /// Whether it takes an answer.
+    respondable: bool,
     /// When.
     asked: DateTime<Utc>,
     /// The agent that made it, where an agent did.
@@ -83,13 +104,21 @@ struct Entry {
 }
 
 impl Entry {
+    /// The request, outgoing, sent to nobody yet, and waited for by
+    /// nobody.
+    fn new(outgoing: Outgoing) -> Entry {
+        let (changed, _) = watch::channel(());
+        let Outgoing { request, to, respondable, asker, asked, .. } = outgoing;
+        Entry { request, to, respondable, asked, asker, delivered: Vec::new(), phase: Phase::Outgoing, waiting: 0, changed }
+    }
+
     /// The answer, where there is one.
     fn answer(&self, index: u64) -> Option<Answered> {
         let Phase::Answered { response, from, answered, .. } = &self.phase else { return None };
         Some(Answered { index, request: self.request.clone(), asked: self.asked, response: response.clone(), from: from.clone(), answered: *answered })
     }
 
-    /// The answer, handed to a call: rule 3. Nothing where there is
+    /// The answer, handed to a call: rule 4. Nothing where there is
     /// none.
     fn hand(&mut self, index: u64) -> Option<Answered> {
         if let Phase::Answered { handed, .. } = &mut self.phase {
@@ -119,7 +148,7 @@ impl Requests {
 }
 
 /// A request that is being made: counted as outgoing until it is one,
-/// or is not to be. Rule 6.
+/// or is not to be. Rule 7.
 struct Making<'a>(&'a Requests);
 
 impl Drop for Making<'_> {
@@ -129,7 +158,7 @@ impl Drop for Making<'_> {
 }
 
 /// A call that is waiting for a request. Let go, it waits no longer,
-/// and what nobody waits for any more is dealt with: rules 3 to 5.
+/// and what nobody waits for any more is dealt with: rules 4 to 6.
 struct Waiting {
     state: Shared,
     index: u64,
@@ -146,9 +175,9 @@ impl Drop for Waiting {
             }
             match entry.phase {
                 Phase::Outgoing => false,
-                // Rule 4: every call that waited went before it was handed the answer.
+                // Rule 5: every call that waited went before it was handed the answer.
                 Phase::Answered { handed: false, .. } => true,
-                // Rules 3 and 5: everyone that waited was told.
+                // Rules 4 and 6: everyone that waited was told.
                 Phase::Answered { handed: true, .. } | Phase::Ended(_) => {
                     inner.entries.remove(&self.index);
                     false
@@ -165,9 +194,9 @@ impl Drop for Waiting {
 /// What a wait came to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Waited {
-    /// The answer: rule 3.
+    /// The answer: rule 4.
     Answered(Answered),
-    /// No answer yet, and who was sent the request so far: rule 2.
+    /// No answer yet, and who was sent the request so far: rule 3.
     Outgoing(Vec<Creator>),
 }
 
@@ -185,27 +214,26 @@ pub struct Listed {
     pub state: Result<(Creator, DateTime<Utc>), Vec<Creator>>,
 }
 
-/// That no request has `index`, and what that may mean: rules 1, 3
-/// and 5.
+/// That no request has `index`, and what that may mean: rules 4 and 6.
 fn none(index: u64) -> String {
-    format!("no request has index {index}: none was made with it, its response was read already, or it ended before it was answered, as every outgoing request does when the tool or the daemon stops")
+    format!("no request has index {index}: none was made with it, its response was read already, or it ended with no answer")
 }
 
-/// That request `index` ended with no answer: rule 5.
+/// That request `index` ended with no answer: rule 6.
 fn ended(index: u64, why: &str) -> String {
     format!("request {index} ended with no answer, and is gone: {why}. `create_request` asks again")
 }
 
 /// What the agent that made request `index` is sent where its answer
-/// came and no call was waiting for it: rule 4.
+/// came and no call was waiting for it: rule 5.
 pub fn notice(index: u64) -> String {
     format!("<Requests>\nRequest {index} has received its response.\n</Requests>")
 }
 
 /// Make a request of `to`, for `asker`, the agent that asks for it
-/// where one does, and answer its index: rules 1, 6 and 7.
+/// where one does, and answer its index: rules 1, 7 and 8.
 pub async fn create(state: &Shared, request: String, to: To, asker: Option<key::Agent>) -> Result<u64, String> {
-    // Rule 6.
+    // Rule 7.
     let _making = {
         let mut inner = state.requests.lock();
         let outgoing = inner.entries.values().filter(|entry| matches!(entry.phase, Phase::Outgoing)).count() + inner.making;
@@ -218,20 +246,50 @@ pub async fn create(state: &Shared, request: String, to: To, asker: Option<key::
     // The database is reached before anybody is asked, so that a
     // request is not made that could be given no index.
     let instance = state.store.instance(&state.client).await?;
-    let events = state.ask.create(&state.client, request.clone(), to, true).await?;
+    let events = state.ask.create(&state.client, request.clone(), to.clone(), true).await?;
     // Let go here, the events are too, and the request is taken back.
     let index = store::next(instance).await?;
-    let (changed, _) = watch::channel(());
-    state.requests.lock().entries.insert(index, Entry { request, asked: Utc::now(), asker, delivered: Vec::new(), phase: Phase::Outgoing, waiting: 0, changed });
+    // Rule 1: kept before it is followed, so that a container that
+    // stops from now on makes it again.
+    let outgoing = Outgoing { index, request, to, respondable: true, asker, asked: Utc::now() };
+    store::remember(instance, &outgoing).await?;
+    state.requests.lock().entries.insert(index, Entry::new(outgoing));
     tokio::spawn(follow(state.clone(), index, events));
     Ok(index)
 }
 
-/// Follow a request to its end: rules 3 to 5.
+/// Make every outgoing request the database keeps again, each under
+/// its own index, as the container starts: rule 2. Each is in memory,
+/// outgoing, at once, and is followed once it is made. A database that
+/// cannot be read is tried again, as a request is made again.
+pub async fn resume(state: Shared) {
+    let mut pause = Duration::ZERO;
+    let kept = loop {
+        tokio::time::sleep(pause).await;
+        let read = async { store::outgoing(state.store.instance(&state.client).await?).await };
+        match read.await {
+            Ok(kept) => break kept,
+            Err(_) => pause = (pause * 2).clamp(FIRST, LAST),
+        }
+    };
+    for outgoing in kept {
+        let index = outgoing.index;
+        state.requests.lock().entries.insert(index, Entry::new(outgoing));
+        let state = state.clone();
+        tokio::spawn(async move {
+            if let Some(events) = remake(&state, index, Duration::ZERO).await {
+                follow(state, index, events).await;
+            }
+        });
+    }
+}
+
+/// Follow a request to its end: rules 2 to 6.
 async fn follow(state: Shared, index: u64, mut events: Events) {
     loop {
         let event = events.recv().await.unwrap_or_else(|| Event::Ended("the request was let go".to_string()));
-        let keep = {
+        // Whether the answer is to be kept, where there is one.
+        let answered = {
             let mut inner = state.requests.lock();
             let Some(entry) = inner.entries.get_mut(&index) else { return };
             match event {
@@ -244,30 +302,86 @@ async fn follow(state: Shared, index: u64, mut events: Events) {
                 Event::Responded { response, from } => {
                     entry.phase = Phase::Answered { response, from, answered: Utc::now(), handed: false };
                     entry.changed.send_replace(());
-                    // Rule 3, or rule 4.
-                    entry.waiting == 0
+                    // Rule 4, or rule 5.
+                    Some(entry.waiting == 0)
                 }
-                // Rule 5.
-                Event::Ended(why) => {
-                    if entry.waiting == 0 {
-                        inner.entries.remove(&index);
-                    } else {
-                        entry.phase = Phase::Ended(why);
-                        entry.changed.send_replace(());
-                    }
-                    false
-                }
+                Event::Ended(_) => None,
             }
         };
-        if keep {
-            settle(&state, index).await;
+        match answered {
+            // Rule 2.
+            None => match remake(&state, index, FIRST).await {
+                Some(again) => events = again,
+                None => return,
+            },
+            Some(keep) => {
+                if keep {
+                    settle(&state, index).await;
+                }
+                // Rule 4: answered, it is outgoing no longer.
+                forget(&state, index).await;
+                return;
+            }
         }
-        return;
+    }
+}
+
+/// Make request `index` again, as it was first made, until the daemon
+/// makes it or refuses it for good, or it is outgoing no longer: rules
+/// 2 and 6. The first try is after `pause`, and each try after one
+/// that failed waits twice as long as the last, from [`FIRST`] to
+/// [`LAST`]. The request made, its events; otherwise nothing.
+async fn remake(state: &Shared, index: u64, mut pause: Duration) -> Option<Events> {
+    let outgoing = |state: &Shared| state.requests.lock().entries.get(&index).filter(|entry| matches!(entry.phase, Phase::Outgoing)).map(|entry| (entry.request.clone(), entry.to.clone(), entry.respondable));
+    loop {
+        tokio::time::sleep(pause).await;
+        // Gone meanwhile: there is nothing to make.
+        let (request, to, respondable) = outgoing(state)?;
+        match state.ask.create(&state.client, request, to, respondable).await {
+            // Gone while it was being made, it is let go, and so taken back.
+            Ok(events) => return outgoing(state).map(|_| events),
+            // Rule 6.
+            Err(Refused { why, for_good: true }) => {
+                end(state, index, why).await;
+                return None;
+            }
+            Err(_) => pause = (pause * 2).clamp(FIRST, LAST),
+        }
+    }
+}
+
+/// End request `index` with no answer, for `why`: rule 6. Whoever is
+/// waiting for it is told; with nobody waiting, it is gone at once.
+async fn end(state: &Shared, index: u64, why: String) {
+    {
+        let mut inner = state.requests.lock();
+        if let Some(entry) = inner.entries.get_mut(&index) {
+            if entry.waiting == 0 {
+                inner.entries.remove(&index);
+            } else {
+                entry.phase = Phase::Ended(why);
+                entry.changed.send_replace(());
+            }
+        }
+    }
+    forget(state, index).await;
+}
+
+/// Keep request `index` as an outgoing one no longer: rules 4 and 6.
+/// Where the database cannot be written, it stays kept, and a
+/// container that starts again makes it again.
+async fn forget(state: &Shared, index: u64) {
+    for attempt in 1..=KEPT {
+        let forgotten = async { store::forget(state.store.instance(&state.client).await?, index).await };
+        if forgotten.await.is_ok() || attempt == KEPT {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
 /// Keep the answer to `index` that nobody was handed, and hold it in
-/// memory no longer: rule 4.
+/// memory no longer: rule 5.
 async fn settle(state: &Shared, index: u64) {
     let found = match state.requests.lock().entries.get(&index) {
         Some(entry) if entry.waiting == 0 && matches!(entry.phase, Phase::Answered { handed: false, .. }) => entry.answer(index).map(|answered| (answered, entry.asker.clone())),
@@ -358,7 +472,7 @@ async fn kept(state: &Shared, index: u64) -> Result<Answered, String> {
 }
 
 /// Wait for the answer to request `index`, for `limit` at most: rules
-/// 2, 3 and 5.
+/// 3, 4 and 6.
 pub async fn wait(state: &Shared, index: u64, limit: Duration) -> Result<Waited, String> {
     // What there is now, and where there is no answer, a place among
     // the request's waiters.
@@ -393,7 +507,7 @@ pub async fn wait(state: &Shared, index: u64, limit: Duration) -> Result<Waited,
         match found {
             Found::Answer(answered) => return Ok(Waited::Answered(answered)),
             Found::Ended(why) => return Err(ended(index, &why)),
-            // Rule 2.
+            // Rule 3.
             Found::Outgoing(delivered) if late => return Ok(Waited::Outgoing(delivered)),
             Found::Outgoing(_) => {}
             Found::Nothing => return kept(state, index).await.map(Waited::Answered),
@@ -401,8 +515,8 @@ pub async fn wait(state: &Shared, index: u64, limit: Duration) -> Result<Waited,
     }
 }
 
-/// Read the answer to request `index`, which is then gone: rules 3
-/// and 4. One that is outgoing has none to read.
+/// Read the answer to request `index`, which is then gone: rules 4
+/// and 5. One that is outgoing has none to read.
 pub async fn read(state: &Shared, index: u64) -> Result<Answered, String> {
     let found = look(&mut state.requests.lock(), index, false);
     match found {
@@ -443,7 +557,7 @@ mod tests {
 
     use super::*;
     use crate::ask::fake::Fake;
-    use crate::ask::{Ask, Event};
+    use crate::ask::{Ask, Event, Refused};
     use crate::state::{State, faked as state};
     use crate::store::Store;
 
@@ -469,6 +583,12 @@ mod tests {
         panic!("{what} did not come to be");
     }
 
+    /// The indices of the outgoing requests the database keeps.
+    async fn remembered(state: &Shared) -> Vec<u64> {
+        let instance = state.store.instance(&state.client).await.expect("the database");
+        store::outgoing(instance).await.expect("the outgoing requests").into_iter().map(|outgoing| outgoing.index).collect()
+    }
+
     fn run(test: impl Future<Output = ()>) {
         tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime").block_on(test);
     }
@@ -479,14 +599,16 @@ mod tests {
             let Some((state, fake, _)) = state("waited").await else { return };
             let index = create(&state, "Deploy to production?".to_string(), To::All, None).await.expect("made");
             assert_eq!(index, 0);
-            // Rule 2: a wait that runs out says who was sent it, and ends nothing.
+            // Rule 1: kept as it is made.
+            assert_eq!(remembered(&state).await, [0]);
+            // Rule 3: a wait that runs out says who was sent it, and ends nothing.
             fake.say(0, Event::Delivered(alice()));
             until("the delivery", async || matches!(wait(&state, index, Duration::ZERO).await, Ok(Waited::Outgoing(to)) if to == [alice()])).await;
             assert_eq!(wait(&state, index, SHORT).await, Ok(Waited::Outgoing(vec![alice()])));
             assert!(!fake.made.lock().expect("the fake")[0].events.is_closed());
             let listed = list(&state).await.expect("listed");
             assert_eq!((listed.len(), listed[0].index, listed[0].request.as_str(), &listed[0].state), (1, 0, "Deploy to production?", &Err(vec![alice()])));
-            // Rule 3: two calls wait, and both are handed the answer.
+            // Rule 4: two calls wait, and both are handed the answer.
             let (one, two) = (tokio::spawn({ let state = state.clone(); async move { wait(&state, index, LONG).await } }), tokio::spawn({ let state = state.clone(); async move { wait(&state, index, LONG).await } }));
             until("two waiters", async || state.requests.lock().entries.get(&index).is_some_and(|entry| entry.waiting == 2)).await;
             fake.say(0, yes());
@@ -494,8 +616,9 @@ mod tests {
                 let Ok(Waited::Answered(answered)) = waited else { panic!("{waited:?}") };
                 assert_eq!((answered.index, answered.request.as_str(), answered.response, answered.from), (0, "Deploy to production?", vec![ContentBlock::text("yes")], alice()));
             }
-            // And it is gone: from the list, from memory, and it was never kept.
+            // And it is gone: from the list, from memory, from what is kept, and its answer was never kept.
             assert_eq!(list(&state).await, Ok(Vec::new()));
+            until("the request forgotten", async || remembered(&state).await.is_empty()).await;
             assert_eq!(wait(&state, index, Duration::ZERO).await, Err(none(index)));
             assert_eq!(read(&state, index).await, Err(none(index)));
         });
@@ -510,16 +633,21 @@ mod tests {
             assert_eq!((first, second), (0, 1));
             // One that is outgoing has no answer to read.
             assert!(read(&state, first).await.expect_err("outgoing").contains("is outgoing"));
-            // Rule 4: answered with nobody waiting, it goes to the database and leaves memory.
+            // Rule 5: answered with nobody waiting, it goes to the database and leaves memory.
             fake.say(0, yes());
             until("the answer kept", async || !state.requests.lock().entries.contains_key(&first)).await;
             let listed = list(&state).await.expect("listed");
             assert_eq!(listed.iter().map(|listed| (listed.index, listed.state.is_ok())).collect::<Vec<_>>(), [(0, true), (1, false)]);
-            // A container that starts again has the answer, has no outgoing request, and counts on.
-            let again: Shared = Arc::new(State { ask: Ask::of(Arc::new(Fake::default())), store: Store::at(url), ..State::default() });
+            until("the answered request forgotten", async || remembered(&state).await == [1]).await;
+            // A container that starts again has the answer, makes the outgoing request again under its index, and counts on.
+            let made_again = Arc::new(Fake::default());
+            let again: Shared = Arc::new(State { ask: Ask::of(made_again.clone()), store: Store::at(url), ..State::default() });
+            resume(again.clone()).await;
+            until("the request made again", async || made_again.count() == 1).await;
+            assert_eq!(made_again.made.lock().expect("the fake")[0].request, "two");
             let listed = list(&again).await.expect("listed");
-            assert_eq!(listed.iter().map(|listed| (listed.index, listed.state.is_ok())).collect::<Vec<_>>(), [(0, true)]);
-            assert_eq!(wait(&again, second, Duration::ZERO).await, Err(none(second)));
+            assert_eq!(listed.iter().map(|listed| (listed.index, listed.state.is_ok())).collect::<Vec<_>>(), [(0, true), (1, false)]);
+            assert_eq!(wait(&again, second, Duration::ZERO).await, Ok(Waited::Outgoing(Vec::new())));
             assert_eq!(create(&again, "three".to_string(), To::All, None).await, Ok(2));
             // Read once, by a wait as by a read.
             let Ok(Waited::Answered(answered)) = wait(&again, first, LONG).await else { panic!("not answered") };
@@ -537,27 +665,88 @@ mod tests {
     }
 
     #[test]
-    fn a_request_that_ends_or_is_refused_is_gone() {
+    fn a_request_the_daemon_lets_go_is_made_again() {
+        run(async {
+            let Some((state, fake, _)) = state("again").await else { return };
+            let to: To = serde_json::from_value(json!({ "only": { "agent_tags": ["oncall"] } })).expect("a request's `to`");
+            let index = create(&state, "anyone?".to_string(), to.clone(), None).await.expect("made");
+            fake.say(0, Event::Delivered(alice()));
+            let waiting = tokio::spawn({ let state = state.clone(); async move { wait(&state, index, LONG).await } });
+            until("a waiter", async || state.requests.lock().entries.get(&index).is_some_and(|entry| entry.waiting == 1)).await;
+            // Rule 2: let go, it is made again as it was, and the call keeps waiting.
+            fake.say(0, Event::Ended("the connection to the daemon was lost".to_string()));
+            until("the request made again", async || fake.count() == 2).await;
+            {
+                let made = fake.made.lock().expect("the fake");
+                assert_eq!((made[1].request.as_str(), &made[1].to, made[1].respondable), ("anyone?", &to, true));
+            }
+            assert!(!waiting.is_finished());
+            assert_eq!(remembered(&state).await, [index]);
+            // Who was sent it before is still said, and the answer to the request made again is the request's.
+            assert_eq!(state.requests.lock().entries.get(&index).map(|entry| entry.delivered.clone()), Some(vec![alice()]));
+            fake.say(1, yes());
+            let Ok(Waited::Answered(answered)) = waiting.await.expect("waited") else { panic!("not answered") };
+            assert_eq!((answered.index, answered.request.as_str()), (index, "anyone?"));
+            until("the request forgotten", async || remembered(&state).await.is_empty()).await;
+        });
+    }
+
+    #[test]
+    fn a_request_that_is_refused_for_good_is_gone() {
         run(async {
             let Some((state, fake, _)) = state("ended").await else { return };
-            // Refused: an error, and no index is drawn.
-            *fake.refusal.lock().expect("the fake") = Some("the request would go to nobody".to_string());
+            // Refused: an error, and no index is drawn, and nothing kept.
+            fake.refuse(Refused::for_good("the request would go to nobody"));
             assert_eq!(create(&state, "anyone?".to_string(), To::All, None).await, Err("the request would go to nobody".to_string()));
             assert_eq!(list(&state).await, Ok(Vec::new()));
-            // Rule 5: ended while a call waits, the call is told why.
+            assert!(remembered(&state).await.is_empty());
+            // Rule 6: let go, and refused for now and then for good as it is made again, a waiting call is told why.
             let index = create(&state, "anyone?".to_string(), To::All, None).await.expect("made");
             assert_eq!(index, 0);
             let waiting = tokio::spawn({ let state = state.clone(); async move { wait(&state, index, LONG).await } });
             until("a waiter", async || state.requests.lock().entries.get(&index).is_some_and(|entry| entry.waiting == 1)).await;
-            fake.say(0, Event::Ended("the connection to the daemon was lost".to_string()));
-            assert_eq!(waiting.await.expect("waited"), Err(ended(index, "the connection to the daemon was lost")));
+            fake.refuse(Refused::for_now("the daemon could not be reached"));
+            fake.refuse(Refused::for_good("the request would go to nobody"));
+            fake.say(0, Event::Ended("the daemon let the request go".to_string()));
+            assert_eq!(waiting.await.expect("waited"), Err(ended(index, "the request would go to nobody")));
             assert!(state.requests.lock().entries.is_empty());
-            // Ended with nobody waiting, it is only gone.
+            until("the request forgotten", async || remembered(&state).await.is_empty()).await;
+            assert_eq!(fake.count(), 1);
+            // With nobody waiting, it is only gone.
             let index = create(&state, "anyone?".to_string(), To::All, None).await.expect("made");
+            fake.refuse(Refused::for_good("this tool may ask nobody"));
             fake.say(1, Event::Ended("the daemon let the request go".to_string()));
             until("the request gone", async || state.requests.lock().entries.is_empty()).await;
             assert_eq!(wait(&state, index, LONG).await, Err(none(index)));
             assert_eq!(list(&state).await, Ok(Vec::new()));
+            until("the request forgotten", async || remembered(&state).await.is_empty()).await;
+        });
+    }
+
+    #[test]
+    fn the_requests_kept_are_made_again_as_the_container_starts() {
+        run(async {
+            let Some((state, fake, _)) = state("resumed").await else { return };
+            let helper: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent");
+            let instance = state.store.instance(&state.client).await.expect("the database");
+            let asked = Utc::now();
+            for (index, request, asker) in [(3, "refused", None), (5, "kept", Some(helper.clone()))] {
+                store::remember(instance, &Outgoing { index, request: request.to_string(), to: To::All, respondable: true, asker, asked }).await.expect("kept");
+            }
+            // Rule 2, and rule 6 for the one refused for good: it is gone, and forgotten.
+            fake.refuse(Refused::for_good("the request would go to nobody"));
+            resume(state.clone()).await;
+            until("the request made again", async || fake.count() == 1).await;
+            until("the refused one gone", async || remembered(&state).await == [5]).await;
+            assert_eq!(fake.made.lock().expect("the fake")[0].request, "kept");
+            let listed = list(&state).await.expect("listed");
+            assert_eq!(listed.iter().map(|listed| (listed.index, listed.request.as_str(), listed.asked == asked)).collect::<Vec<_>>(), [(5, "kept", true)]);
+            // Answered with nobody waiting, it is kept as any answer is, and the agent that asked is told.
+            fake.say(0, yes());
+            until("the agent told", async || !fake.told.lock().expect("the fake").is_empty()).await;
+            assert_eq!(*fake.told.lock().expect("the fake"), [(helper, notice(5))]);
+            until("the request forgotten", async || remembered(&state).await.is_empty()).await;
+            assert_eq!(read(&state, 5).await.map(|answered| answered.request), Ok("kept".to_string()));
         });
     }
 
@@ -573,7 +762,7 @@ mod tests {
             fake.say(0, yes());
             until("the answer", async || state.requests.lock().entries.get(&index).is_some_and(|entry| matches!(entry.phase, Phase::Answered { .. }))).await;
             drop(waiting);
-            // Rule 4: it is kept, and read as any answer nobody waited for.
+            // Rule 5: it is kept, and read as any answer nobody waited for.
             until("the answer kept", async || !state.requests.lock().entries.contains_key(&index)).await;
             // And the agent is told, as of any answer no call of its was given.
             until("the agent told", async || !fake.told.lock().expect("the fake").is_empty()).await;
@@ -591,7 +780,7 @@ mod tests {
             for index in 0..MOST as u64 {
                 assert_eq!(create(&state, "one more".to_string(), To::All, None).await, Ok(index));
             }
-            // Rule 6.
+            // Rule 7.
             assert!(create(&state, "one too many".to_string(), To::All, None).await.expect_err("refused").contains("64 requests are outgoing"));
             assert_eq!(fake.made.lock().expect("the fake").len(), MOST);
             // One answered makes room for one.

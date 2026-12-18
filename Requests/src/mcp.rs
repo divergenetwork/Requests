@@ -97,7 +97,7 @@ pub fn all() -> Vec<Tool> {
              Where the answer comes in that time, the call answers it: a first text block, JSON with the request's `index`, its `request` and `from`, who answered, and after it the response's own content, as it was written. The request is then gone. \
              Otherwise the call answers the request's `index`, `state` `outgoing`, and `delivered_to`, who has been sent it so far. The wait running out ends nothing: the request stays outgoing until it is answered, and `wait_request` waits for it again. \
              Where its answer comes while no call waits for it, the agent that made the request is sent a message, `Request N has received its response.` between `<Requests>` and `</Requests>`, and `read_request` reads the response. \
-             An outgoing request is kept nowhere: where this tool or the daemon stops, it is gone, and nobody can answer it. At most 64 are outgoing at once.",
+             An outgoing request is kept until it is answered: where this tool or the daemon stops, it is asked again when they are back, under the same index, and whoever had been sent it is sent it again. At most 64 are outgoing at once.",
         ),
         tool::<Nothing>(
             "list_requests",

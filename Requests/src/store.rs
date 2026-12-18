@@ -46,7 +46,6 @@ pub const RESPONSES: &str = r#"create table if not exists responses ("index" big
 pub const OUTGOING: &str = r#"create table if not exists outgoing ("index" bigint primary key, request text not null, "to" jsonb not null, respondable bool not null, asker jsonb, asked timestamptz not null)"#;
 
 /// A request that is outgoing: all it takes to make it again.
-#[cfg_attr(not(test), expect(dead_code, reason = "requests are kept from the next change"))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outgoing {
     /// The request's index.
@@ -153,7 +152,6 @@ pub async fn keep(instance: &PgPool, answered: &Answered) -> Result<(), String> 
 
 /// Keep an outgoing request: rule 2. One that is kept already is left
 /// as it is.
-#[cfg_attr(not(test), expect(dead_code, reason = "requests are kept from the next change"))]
 pub async fn remember(instance: &PgPool, outgoing: &Outgoing) -> Result<(), String> {
     let index = i64::try_from(outgoing.index).map_err(|_| "the index is too large to keep".to_string())?;
     sqlx::query(r#"insert into outgoing ("index", request, "to", respondable, asker, asked) values ($1, $2, $3, $4, $5, $6) on conflict ("index") do nothing"#)
@@ -171,7 +169,6 @@ pub async fn remember(instance: &PgPool, outgoing: &Outgoing) -> Result<(), Stri
 
 /// Keep the outgoing request `index` no longer: it was answered,
 /// retracted or ended for good. Rule 2.
-#[cfg_attr(not(test), expect(dead_code, reason = "requests are kept from the next change"))]
 pub async fn forget(instance: &PgPool, index: u64) -> Result<(), String> {
     let Ok(index) = i64::try_from(index) else { return Ok(()) };
     sqlx::query(r#"delete from outgoing where "index" = $1"#).bind(index).execute(instance).await.map_err(failed)?;
@@ -179,7 +176,6 @@ pub async fn forget(instance: &PgPool, index: u64) -> Result<(), String> {
 }
 
 /// Every outgoing request kept, by index: rule 2.
-#[cfg_attr(not(test), expect(dead_code, reason = "requests are kept from the next change"))]
 pub async fn outgoing(instance: &PgPool) -> Result<Vec<Outgoing>, String> {
     let rows = sqlx::query(r#"select "index", request, "to", respondable, asker, asked from outgoing order by "index""#).fetch_all(instance).await.map_err(failed)?;
     rows.iter()
