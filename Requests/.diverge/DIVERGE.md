@@ -294,8 +294,8 @@
 Lets an agent ask a question of people, of other agents and of tools,
 and get the one answer it gets back, or send them a notice that needs
 no answer. A person sees the question or the notice in the Diverge
-viewer, or wherever they listen for requests, and answers a question
-there.
+viewer, or wherever they look at their requests, and answers a
+question there.
 
 ## Setting it up
 
@@ -352,16 +352,18 @@ An agent sees each tool as `requests_<name>`.
   otherwise, an hour at most. A wait that runs out ends nothing: the
   question stays open, and the agent can wait again.
 - **A notice needs no answer.** Nobody can answer it, and the agent
-  does not wait: it stays with whoever it was sent to until the agent
+  does not wait: it stays with whoever it is made of until the agent
   takes it back.
 - **An agent has at most 64 questions and notices out at once.**
-- **Whether anyone is listening is not known beforehand.** The agent
-  is told who was sent its question.
+- **Whether anyone has seen a question is never known.** It waits
+  in the requests of everyone it is made of until one of them answers
+  it.
 
 ## When an answer comes late
 
 An answer that comes while the agent is not waiting is kept, and the
-agent is sent a chat message, which starts it if it is not running:
+agent is sent a chat message, which starts it if it is not running.
+An agent that uses the tool from another daemon is sent it there:
 
 ```text
 <Requests>
@@ -374,8 +376,8 @@ The agent then reads the answer.
 ## What to know
 
 - **A question survives the tool or the daemon stopping.** It is asked
-  again when they are back, under the same number, and whoever it was
-  sent to sees it again. A notice does too. An agent that was waiting
+  again when they are back, under the same number, and whoever it is
+  made of sees it again. A notice does too. An agent that was waiting
   for the answer keeps waiting.
 - **The tool is kept running while a question or a notice is out.**
 - **It has not been run against a live daemon yet.** Its tests play
@@ -384,7 +386,8 @@ The agent then reads the answer.
 ## What it is allowed to do
 
 - **Ask, and list, whoever `targets` reaches**, and nobody else.
-- **Message the agent that has it**: the message above.
+- **Message the agent that uses it**: the message above, on the agent's
+  own daemon when it uses the tool from another.
 
 ## What it keeps
 
@@ -397,7 +400,7 @@ the agent reads it, for as long as the agent has the tool.
 | what the agent is told | why | what to do |
 |---|---|---|
 | The request is refused: it would go to nobody | `targets` reaches nobody the agent named, or nobody at all | Make the template with targets that reach them |
-| A question is never answered | Nobody it was sent to is listening for requests | Open the Diverge viewer as one of those accounts, or have the agent or tool it asks listen |
+| A question is never answered | Nobody it is made of looks at their requests | Open the Diverge viewer as one of those accounts, or have the agent or tool it asks look at its requests |
 | An open question is gone from the list with no answer | When it was asked again after a stop, `targets` no longer reached anyone it named | Make the template with targets that reach them, and ask again |
 
 Source: [github.com/divergenetwork/Requests](https://github.com/divergenetwork/Requests).

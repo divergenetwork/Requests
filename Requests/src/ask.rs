@@ -15,8 +15,8 @@
 //!    same request made again is refused again. Any other failure, the
 //!    daemon's or the connection's, is **for now**.
 //! 2. **A request that is made has exactly one end**: its answer, or
-//!    why there will be none. Before it, each party the daemon sends
-//!    it to is told, once.
+//!    why there will be none. Who it reaches is never said: it waits in
+//!    the list of everyone it is made of, whether they look or not.
 //! 3. **Letting go of the events takes the request back.** The scope
 //!    is closed, and the daemon withdraws the request from everyone it
 //!    was sent to.
@@ -24,7 +24,10 @@
 //!    this tool: what its targets reach, and nothing else. A kind no
 //!    target is of lists nothing.
 //! 5. **An agent is told something by a message**, as a chat message
-//!    from anyone is: one that is not running is started by it.
+//!    from anyone is: one that is not running is started by it. An
+//!    agent of another daemon's, which uses this tool over a connect its
+//!    daemon holds for it, is told over that connect: by the account
+//!    the connect is, and the agent's template and index there.
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::daemon::creator::Creator;
@@ -35,9 +38,10 @@ use diverge_sdk::daemon::endpoints::{accounts, agents, tools};
 use diverge_sdk::daemon::key::{self, Owner};
 use diverge_sdk::daemon::reference;
 use diverge_sdk::shared::Identity;
+use diverge_sdk::shared::mcp::attestation::ConnectedAgent;
 use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::daemon::Daemon;
@@ -45,11 +49,28 @@ use crate::daemon::Daemon;
 /// How many of one kind are listed at most.
 pub const LISTED: usize = 500;
 
+/// Who made a request, and is told where its answer comes while no
+/// call of theirs waits: rule 5. Kept as JSON, an agent of this
+/// daemon's as its key alone, so that what an earlier version kept
+/// reads as that.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Asker {
+    /// An agent of another daemon's, using this tool over a connect its
+    /// daemon holds for it.
+    Remote {
+        /// The account the connect is.
+        account: message::client::request::Account,
+        /// The agent, by its template and index on its own daemon.
+        agent: ConnectedAgent,
+    },
+    /// An agent of this daemon's.
+    Local(key::Agent),
+}
+
 /// What becomes of a request, once it is made: rule 2.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// A party was sent it.
-    Delivered(Creator),
     /// It was answered: the end.
     Responded {
         /// The answer: its content, in order, as it was written.
@@ -204,10 +225,10 @@ impl Ask {
     pub async fn create(&self, client: &Client, request: String, to: To, respondable: bool) -> Result<Events, Refused> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return fake.create(request, to, respondable);
+            return fake.create(request, to, respondable).await;
         }
         let daemon = &self.daemon;
-        let frame = create::client::request::Frame { request: vec![ContentBlock::text(request)], respondable, to, relay: None };
+        let frame = create::client::request::Frame { request: vec![ContentBlock::text(request)], respondable, to, relay: None, via: None };
         let (mut stream, cancel) = daemon
             .open(client, "the request", |handle| {
                 let frame = frame.clone();
@@ -234,7 +255,6 @@ impl Ask {
                     // Rule 3: nobody has the events, and the stream is let go.
                     () = events.closed() => return,
                     frame = stream.next() => match frame {
-                        Some(Ok(create::server::response::Frame::Delivered(delivered))) => Event::Delivered(delivered.to),
                         Some(Ok(create::server::response::Frame::Responded(responded))) => Event::Responded { response: responded.response, from: responded.from },
                         Some(Ok(create::server::response::Frame::Error(error))) => Event::Ended(format!("the daemon failed: {}", error.0)),
                         Some(Ok(_)) => continue,
@@ -242,28 +262,32 @@ impl Ask {
                         None => Event::Ended("the daemon let the request go".to_string()),
                     },
                 };
-                // Rule 2.
-                let ended = !matches!(event, Event::Delivered(_));
-                if events.send(event).is_err() || ended {
-                    return;
-                }
+                // Rule 2: the one end.
+                let _ = events.send(event);
+                return;
             }
         });
         Ok(kept)
     }
 
-    /// Tell `agent` the `text`, as a message to it: rule 5.
-    pub async fn tell(&self, client: &Client, agent: &key::Agent, text: String) -> Result<(), String> {
+    /// Tell `asker` the `text`, as a message to it: rule 5.
+    pub async fn tell(&self, client: &Client, asker: &Asker, text: String) -> Result<(), String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            fake.told.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((agent.clone(), text));
+            fake.told.lock().await.push((asker.clone(), text));
             return Ok(());
         }
+        let (agent, account) = match asker {
+            Asker::Local(agent) => (reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }, None),
+            Asker::Remote { account, agent } => (reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }, Some(account.clone())),
+        };
         let request = message::client::request::Frame {
-            agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index },
+            agent,
+            account,
             message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] },
             watch: None,
             relay: None,
+            via: None,
         };
         let answered = self
             .daemon
@@ -274,6 +298,7 @@ impl Ask {
             .await?;
         match answered {
             message::server::response::Frame::Delivered => Ok(()),
+            message::server::response::Frame::NotConnected => Err("the agent's daemon holds no connect to this tool for it now".to_string()),
             other => Err(format!("the daemon did not deliver the message: {}", serde_json::to_string(&other).unwrap_or_default())),
         }
     }
@@ -282,7 +307,7 @@ impl Ask {
     pub async fn targets(&self, client: &Client) -> Result<Targets, String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return Ok(fake.targets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+            return Ok(fake.targets.lock().await.clone());
         }
         let daemon = &self.daemon;
         // One more than is answered, to know there are more.
@@ -312,7 +337,8 @@ impl Ask {
 #[cfg(test)]
 pub mod fake {
     use std::collections::VecDeque;
-    use std::sync::{Mutex, PoisonError};
+
+    use tokio::sync::Mutex;
 
     use super::*;
 
@@ -341,7 +367,7 @@ pub mod fake {
         /// Who can be asked.
         pub targets: Mutex<Targets>,
         /// Every agent told something, and what, in order.
-        pub told: Mutex<Vec<(key::Agent, String)>>,
+        pub told: Mutex<Vec<(Asker, String)>>,
     }
 
     impl Ask {
@@ -353,29 +379,29 @@ pub mod fake {
 
     impl Fake {
         /// Make a request, or refuse it.
-        pub fn create(&self, request: String, to: To, respondable: bool) -> Result<Events, Refused> {
-            if let Some(refused) = self.refusals.lock().unwrap_or_else(PoisonError::into_inner).pop_front() {
+        pub async fn create(&self, request: String, to: To, respondable: bool) -> Result<Events, Refused> {
+            if let Some(refused) = self.refusals.lock().await.pop_front() {
                 return Err(refused);
             }
             let (events, kept) = mpsc::unbounded_channel();
-            self.made.lock().unwrap_or_else(PoisonError::into_inner).push(Made { request, to, respondable, events });
+            self.made.lock().await.push(Made { request, to, respondable, events });
             Ok(kept)
         }
 
         /// Refuse the next request with `refused`, after those that are
         /// to be refused already.
-        pub fn refuse(&self, refused: Refused) {
-            self.refusals.lock().unwrap_or_else(PoisonError::into_inner).push_back(refused);
+        pub async fn refuse(&self, refused: Refused) {
+            self.refusals.lock().await.push_back(refused);
         }
 
         /// How many requests were made.
-        pub fn count(&self) -> usize {
-            self.made.lock().unwrap_or_else(PoisonError::into_inner).len()
+        pub async fn count(&self) -> usize {
+            self.made.lock().await.len()
         }
 
         /// Say what becomes of the request made `at`th.
-        pub fn say(&self, at: usize, event: Event) {
-            let made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+        pub async fn say(&self, at: usize, event: Event) {
+            let made = self.made.lock().await;
             made[at].events.send(event).expect("the request is still followed");
         }
     }
