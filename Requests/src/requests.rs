@@ -26,10 +26,8 @@
 //!    database cannot be written, the answer stays in memory, for as
 //!    long as the container lives. **The agent that made the request
 //!    is then sent a message**, [`notice`], since no call of its is
-//!    there to be given the answer: an agent of this daemon's, or of
-//!    another's that uses this tool over a connect its daemon holds.
-//!    A request that no agent made, an account's by itself, is nobody's
-//!    to tell.
+//!    there to be given the answer. A request that no agent made, a
+//!    person's through the daemon, is nobody's to tell.
 //! 6. **A request ends with no answer only where it is retracted, or
 //!    the daemon refuses to make it again for good**: it would go to
 //!    nobody, or the tool may ask nobody. It is then gone, and kept no
@@ -53,10 +51,11 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use diverge_sdk::daemon::creator::Creator;
 use diverge_sdk::daemon::endpoints::requests::create::client::request::To;
+use diverge_sdk::daemon::key;
 use rmcp::model::ContentBlock;
 use tokio::sync::{Mutex, MutexGuard, watch};
 
-use crate::ask::{Asker, Event, Events, Refused};
+use crate::ask::{Event, Events, Refused};
 use crate::state::Shared;
 use crate::store::{self, Answered, Outgoing};
 
@@ -105,7 +104,7 @@ struct Entry {
     /// When.
     asked: DateTime<Utc>,
     /// The agent that made it, where an agent did.
-    asker: Option<Asker>,
+    asker: Option<key::Agent>,
     phase: Phase,
     /// How many calls are waiting for it.
     waiting: usize,
@@ -295,7 +294,7 @@ pub fn notice(index: u64) -> String {
 /// Make a request of `to`, one that takes an answer where it is
 /// `respondable`, for `asker`, the agent that asks for it where one
 /// does, and answer its index: rules 1, 7, 9 and 10.
-pub async fn create(state: &Shared, request: String, to: To, respondable: bool, asker: Option<Asker>) -> Result<u64, String> {
+pub async fn create(state: &Shared, request: String, to: To, respondable: bool, asker: Option<key::Agent>) -> Result<u64, String> {
     // Rule 9.
     let _making = {
         let inner = state.requests.lock().await;
@@ -912,9 +911,9 @@ mod tests {
     fn the_requests_kept_are_made_again_as_the_container_starts() {
         run(async {
             let Some((first, refusing, url)) = state("resumed").await else { return };
-            let helper = Asker::Local(serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent"));
+            let helper: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent");
             let asked = Utc.with_ymd_and_hms(2026, 12, 10, 9, 0, 0).single().expect("a time");
-            let remember = async |state: &Shared, index: u64, request: &str, asker: Option<Asker>| {
+            let remember = async |state: &Shared, index: u64, request: &str, asker: Option<key::Agent>| {
                 let instance = state.store.instance(&state.client).await.expect("the database");
                 store::remember(instance, &Outgoing { index, request: request.to_string(), to: To::All, respondable: true, asker, asked }).await.expect("kept");
             };
@@ -947,7 +946,7 @@ mod tests {
     fn an_answer_a_waiter_left_behind_is_kept() {
         run(async {
             let Some((state, fake, _)) = state("left").await else { return };
-            let helper = Asker::Local(serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent"));
+            let helper: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent");
             let index = create(&state, "still there?".to_string(), To::All, true, Some(helper.clone())).await.expect("made");
             // A call that waits is cut off as the answer comes: it is counted, answered, and never handed it.
             let waiting = Waiting { state: state.clone(), index };

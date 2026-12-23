@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use diverge_sdk::daemon::endpoints::agents::message::client::request::Account;
 use diverge_sdk::daemon::endpoints::requests::create::client::request::{Only, To};
+use diverge_sdk::daemon::key;
 use diverge_sdk::shared::mcp::attestation::{self, Caller};
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool};
 use rmcp::service::RequestContext;
@@ -19,7 +19,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::NAME;
-use crate::ask::Asker;
 use crate::requests::{self, Status, Waited};
 use crate::state::Shared;
 use crate::store::Answered;
@@ -179,7 +178,7 @@ fn response(answered: Answered) -> Vec<ContentBlock> {
 
 /// Do what the tool `name` does with `arguments`, for `asker`: the
 /// agent calling, where an agent is.
-async fn answer(state: &Shared, name: &str, arguments: JsonObject, asker: Option<Asker>) -> Result<Answer, String> {
+async fn answer(state: &Shared, name: &str, arguments: JsonObject, asker: Option<key::Agent>) -> Result<Answer, String> {
     Ok(match name {
         "list_targets" => {
             let Nothing {} = parameters(arguments)?;
@@ -232,7 +231,7 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject, asker: Option
 
 /// Call the tool `name` with `arguments`, for `asker`. A tool's own
 /// failure is its error result, for the agent to read.
-async fn call(state: &Shared, name: &str, arguments: JsonObject, asker: Option<Asker>) -> CallToolResult {
+async fn call(state: &Shared, name: &str, arguments: JsonObject, asker: Option<key::Agent>) -> CallToolResult {
     match answer(state, name, arguments, asker).await {
         Ok(Answer::Value(value)) => CallToolResult::structured(value),
         Ok(Answer::Response(answered)) => CallToolResult::success(response(answered)),
@@ -242,15 +241,13 @@ async fn call(state: &Shared, name: &str, arguments: JsonObject, asker: Option<A
 
 /// The agent calling, from the call's `_meta`, as the daemon attests
 /// it and never as the call says: the one that is sent a message where
-/// an answer to its request comes while no call of its waits. An agent
-/// of this daemon's; or of another's, using this tool over a connect
-/// its daemon holds for it, which the call names by the account the
-/// connect is and the agent there. Nobody where the caller is no agent:
-/// an account by itself, a tool, or one the daemon attested nothing of.
-fn asker(meta: &MetaObject) -> Option<Asker> {
+/// an answer to its request comes while no call of its waits. Nobody
+/// where the caller is no agent: an account, a tool, or one the daemon
+/// attested nothing of. Requests is each agent's own, and served to no
+/// connect, so no other daemon's agent calls it.
+fn asker(meta: &MetaObject) -> Option<key::Agent> {
     match attestation::request(meta) {
-        Ok(Caller::Agent(agent)) => Some(Asker::Local(agent.key)),
-        Ok(Caller::Client { identity, via, agent: Some(agent), .. }) => Some(Asker::Remote { account: Account { identity, via }, agent }),
+        Ok(Caller::Agent(agent)) => Some(agent.key),
         _ => None,
     }
 }
@@ -305,8 +302,8 @@ mod tests {
     use crate::state::faked;
 
     /// The agent that calls, in these tests.
-    fn helper() -> Asker {
-        Asker::Local(serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent"))
+    fn helper() -> key::Agent {
+        serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent")
     }
 
     /// A call, as that agent makes it.
@@ -317,18 +314,9 @@ mod tests {
     #[test]
     fn a_caller_that_is_no_agent_is_nobody_to_tell() {
         assert_eq!(asker(&MetaObject::default()), None);
-        let stamped = |caller: Value| {
-            let mut meta = MetaObject::default();
-            meta.0.insert(diverge_sdk::shared::mcp::KEY.to_string(), caller);
-            asker(&meta)
-        };
-        let daemon_b = json!({ "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-b" });
-        // An account by itself is nobody to tell.
-        assert_eq!(stamped(json!({ "kind": "client", "identity": daemon_b, "scope": "s" })), None);
-        // An agent of another daemon's, over the connect its daemon holds for it, is told as the account and the agent there.
-        let via = json!([{ "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }]);
-        let remote = stamped(json!({ "kind": "client", "identity": daemon_b, "via": via, "scope": "s", "agent": { "template": "9f2c", "index": 4 } }));
-        assert_eq!(serde_json::to_value(remote).expect("JSON"), json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-b", "via": via }, "agent": { "template": "9f2c", "index": 4 } }));
+        let mut meta = MetaObject::default();
+        meta.0.insert(diverge_sdk::shared::mcp::KEY.to_string(), json!({ "kind": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-b" }, "scope": "s" }));
+        assert_eq!(asker(&meta), None, "an account is nobody to tell");
     }
 
     #[test]

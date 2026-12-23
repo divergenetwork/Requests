@@ -24,13 +24,13 @@ use chrono::{DateTime, Utc};
 use diverge_sdk::container_proxy::inside::{Client, Scope};
 use diverge_sdk::daemon::creator::Creator;
 use diverge_sdk::daemon::endpoints::requests::create::client::request::To;
+use diverge_sdk::daemon::key;
 use rmcp::model::ContentBlock;
 use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row as _};
 use tokio::sync::OnceCell;
 
-use crate::ask::Asker;
 
 /// How many times making the tables is tried.
 const ENSURED: u32 = 3;
@@ -58,7 +58,7 @@ pub struct Outgoing {
     /// Whether it takes an answer.
     pub respondable: bool,
     /// The agent that made it, where an agent did.
-    pub asker: Option<Asker>,
+    pub asker: Option<key::Agent>,
     /// When it was asked.
     pub asked: DateTime<Utc>,
 }
@@ -183,7 +183,7 @@ pub async fn outgoing(instance: &PgPool) -> Result<Vec<Outgoing>, String> {
         .map(|row| {
             let index: i64 = row.try_get("index").map_err(failed)?;
             let Json(to): Json<To> = row.try_get("to").map_err(failed)?;
-            let asker: Option<Json<Asker>> = row.try_get("asker").map_err(failed)?;
+            let asker: Option<Json<key::Agent>> = row.try_get("asker").map_err(failed)?;
             Ok(Outgoing {
                 index: u64::try_from(index).map_err(|_| "an outgoing request is kept under an index below 0".to_string())?,
                 request: row.try_get("request").map_err(failed)?,
@@ -288,7 +288,7 @@ mod tests {
         });
     }
 
-    fn outgoing_request(index: u64, respondable: bool, asker: Option<Asker>) -> Outgoing {
+    fn outgoing_request(index: u64, respondable: bool, asker: Option<key::Agent>) -> Outgoing {
         Outgoing {
             index,
             request: format!("question {index}"),
@@ -307,7 +307,7 @@ mod tests {
             let client = Client::default();
             let store = Store::at(url.clone());
             let instance = store.instance(&client).await.expect("the database");
-            let helper = Asker::Local(serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent"));
+            let helper: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent");
             // Rule 2: kept, and kept once, with all it takes to make it again.
             assert_eq!(outgoing(instance).await, Ok(Vec::new()));
             remember(instance, &outgoing_request(1, false, None)).await.expect("kept");
@@ -323,14 +323,6 @@ mod tests {
             forget(instance, 0).await.expect("forgotten");
             forget(instance, 7).await.expect("forgotten");
             assert_eq!(outgoing(instance).await, Ok(vec![outgoing_request(1, false, None)]));
-            // An agent of another daemon's is kept as the account and the agent there.
-            let remote: Asker = serde_json::from_value(json!({ "account": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-b", "via": [{ "issuer": "https://identity.diverge.network", "subject": "ronald.alice" }] }, "agent": { "template": "9f2c", "index": 4 } })).expect("an agent of another daemon's");
-            assert!(matches!(remote, Asker::Remote { .. }));
-            remember(instance, &outgoing_request(2, true, Some(remote.clone()))).await.expect("kept");
-            // And what an earlier version kept, an agent's key alone, reads as an agent of this daemon's.
-            sqlx::query(r#"insert into outgoing ("index", request, "to", respondable, asker, asked) values (3, 'old', '"all"', true, '{"template":"9f2c","index":0}', now())"#).execute(instance).await.expect("kept as before");
-            let kept = outgoing(instance).await.expect("the outgoing requests");
-            assert_eq!(kept.iter().map(|kept| (kept.index, kept.asker.clone())).collect::<Vec<_>>(), [(1, None), (2, Some(remote)), (3, Some(helper))]);
         });
     }
 }

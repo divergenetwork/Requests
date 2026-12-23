@@ -24,10 +24,9 @@
 //!    this tool: what its targets reach, and nothing else. A kind no
 //!    target is of lists nothing.
 //! 5. **An agent is told something by a message**, as a chat message
-//!    from anyone is: one that is not running is started by it. An
-//!    agent of another daemon's, which uses this tool over a connect its
-//!    daemon holds for it, is told over that connect: by the account
-//!    the connect is, and the agent's template and index there.
+//!    from anyone is: one that is not running is started by it. It is
+//!    always an agent of this daemon's: Requests is each agent's own,
+//!    and no other daemon's agent reaches it.
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::daemon::creator::Creator;
@@ -38,35 +37,15 @@ use diverge_sdk::daemon::endpoints::{accounts, agents, tools};
 use diverge_sdk::daemon::key::{self, Owner};
 use diverge_sdk::daemon::reference;
 use diverge_sdk::shared::Identity;
-use diverge_sdk::shared::mcp::attestation::ConnectedAgent;
 use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::sync::mpsc;
 
 use crate::daemon::Daemon;
 
 /// How many of one kind are listed at most.
 pub const LISTED: usize = 500;
-
-/// Who made a request, and is told where its answer comes while no
-/// call of theirs waits: rule 5. Kept as JSON, an agent of this
-/// daemon's as its key alone, so that what an earlier version kept
-/// reads as that.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Asker {
-    /// An agent of another daemon's, using this tool over a connect its
-    /// daemon holds for it.
-    Remote {
-        /// The account the connect is.
-        account: message::client::request::Account,
-        /// The agent, by its template and index on its own daemon.
-        agent: ConnectedAgent,
-    },
-    /// An agent of this daemon's.
-    Local(key::Agent),
-}
 
 /// What becomes of a request, once it is made: rule 2.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,7 +157,9 @@ pub struct Ask {
 }
 
 /// One kind, as the daemon lists it to this tool: every item it has
-/// when the list is asked for, each read by `$read`. Rule 4: a list
+/// when the list is asked for, each read by `$read`, which passes over
+/// one that is none of the kind's: an agent deleted, still held
+/// elsewhere. Rule 4: a list
 /// that is forbidden is one no target is of, and is empty.
 macro_rules! listed {
     ($daemon:expr, $client:expr, $kind:ident, $what:literal, $request:expr, $read:expr) => {{
@@ -196,7 +177,7 @@ macro_rules! listed {
                 let mut items = Vec::new();
                 loop {
                     match stream.next().await {
-                        Some(Ok($kind::list::server::response::Frame::Added(item))) => items.push($read(item)),
+                        Some(Ok($kind::list::server::response::Frame::Added(item))) => items.extend($read(item)),
                         Some(Ok($kind::list::server::response::Frame::Listed)) => break Ok(items),
                         Some(Ok($kind::list::server::response::Frame::Forbidden)) => break Ok(Vec::new()),
                         Some(Ok($kind::list::server::response::Frame::Error(error))) => break Err(format!("the daemon could not list {}: {}", $what, error.0)),
@@ -228,7 +209,7 @@ impl Ask {
             return fake.create(request, to, respondable).await;
         }
         let daemon = &self.daemon;
-        let frame = create::client::request::Frame { request: vec![ContentBlock::text(request)], respondable, to, relay: None, via: None };
+        let frame = create::client::request::Frame { request: vec![ContentBlock::text(request)], respondable, to, relay: None };
         let (mut stream, cancel) = daemon
             .open(client, "the request", |handle| {
                 let frame = frame.clone();
@@ -270,24 +251,19 @@ impl Ask {
         Ok(kept)
     }
 
-    /// Tell `asker` the `text`, as a message to it: rule 5.
-    pub async fn tell(&self, client: &Client, asker: &Asker, text: String) -> Result<(), String> {
+    /// Tell `agent` the `text`, as a message to it: rule 5.
+    pub async fn tell(&self, client: &Client, agent: &key::Agent, text: String) -> Result<(), String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            fake.told.lock().await.push((asker.clone(), text));
+            fake.told.lock().await.push((agent.clone(), text));
             return Ok(());
         }
-        let (agent, account) = match asker {
-            Asker::Local(agent) => (reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }, None),
-            Asker::Remote { account, agent } => (reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }, Some(account.clone())),
-        };
         let request = message::client::request::Frame {
-            agent,
-            account,
+            agent: message::client::request::Recipient::Here(reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }),
+            account: None,
             message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] },
             watch: None,
             relay: None,
-            via: None,
         };
         let answered = self
             .daemon
@@ -298,7 +274,6 @@ impl Ask {
             .await?;
         match answered {
             message::server::response::Frame::Delivered => Ok(()),
-            message::server::response::Frame::NotConnected => Err("the agent's daemon holds no connect to this tool for it now".to_string()),
             other => Err(format!("the daemon did not deliver the message: {}", serde_json::to_string(&other).unwrap_or_default())),
         }
     }
@@ -313,15 +288,15 @@ impl Ask {
         // One more than is answered, to know there are more.
         let count = Some(LISTED as u64 + 1);
         let accounts = async {
-            listed!(daemon, client, accounts, "accounts", accounts::list::client::request::Frame { count, ..Default::default() }, |account: accounts::list::server::response::Account| Account {
+            listed!(daemon, client, accounts, "accounts", accounts::list::client::request::Frame { count, ..Default::default() }, |account: accounts::list::server::response::Account| Some(Account {
                 identity: account.identity,
                 description: account.description,
                 connected: account.connected,
                 tags: account.tags
-            })
+            }))
         };
-        let agents = async { listed!(daemon, client, agents, "agents", agents::list::client::request::Frame { count, ..Default::default() }, |agent: agents::list::server::response::Agent| Named { name: agent.name, template: agent.template, index: agent.index, tags: agent.tags }) };
-        let tools = async { listed!(daemon, client, tools, "tools", tools::list::client::request::Frame { count, ..Default::default() }, |tool: tools::list::server::response::Listed| Owned { template: tool.id, owner: tool.owner, tags: tool.tags }) };
+        let agents = async { listed!(daemon, client, agents, "agents", agents::list::client::request::Frame { count, ..Default::default() }, |item: agents::list::server::response::Item| item.agent().map(|agent| Named { name: agent.name.clone(), template: agent.template.clone(), index: agent.index, tags: agent.tags.clone() })) };
+        let tools = async { listed!(daemon, client, tools, "tools", tools::list::client::request::Frame { count, ..Default::default() }, |tool: tools::list::server::response::Listed| Some(Owned { template: tool.id, owner: tool.owner, tags: tool.tags })) };
         let (accounts, agents, tools) = tokio::join!(accounts, agents, tools);
         let mut more_of = Vec::new();
         Ok(Targets {
@@ -367,7 +342,7 @@ pub mod fake {
         /// Who can be asked.
         pub targets: Mutex<Targets>,
         /// Every agent told something, and what, in order.
-        pub told: Mutex<Vec<(Asker, String)>>,
+        pub told: Mutex<Vec<(key::Agent, String)>>,
     }
 
     impl Ask {

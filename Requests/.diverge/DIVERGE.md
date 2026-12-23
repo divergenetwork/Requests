@@ -362,8 +362,7 @@ An agent sees each tool as `requests_<name>`.
 ## When an answer comes late
 
 An answer that comes while the agent is not waiting is kept, and the
-agent is sent a chat message, which starts it if it is not running.
-An agent that uses the tool from another daemon is sent it there:
+agent is sent a chat message, which starts it if it is not running:
 
 ```text
 <Requests>
@@ -386,8 +385,7 @@ The agent then reads the answer.
 ## What it is allowed to do
 
 - **Ask, and list, whoever `targets` reaches**, and nobody else.
-- **Message the agent that uses it**: the message above, on the agent's
-  own daemon when it uses the tool from another.
+- **Message the agent that has it**: the message above.
 
 ## What it keeps
 

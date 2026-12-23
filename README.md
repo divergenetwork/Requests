@@ -29,8 +29,7 @@ tool or the daemon stopping: it is asked again when they are back.
 Whom the agent may ask is the tool's one argument, `targets`: each a
 kind, accounts, agents or tools, and how far into it the agent may
 ask. An answer that comes while the agent is not waiting is kept, and
-the agent is sent a message, on this daemon or on the agent's own
-when it uses the tool from another. The
+the agent is sent a message. The
 [document](Requests/.diverge/DIVERGE.md) says how to give an agent the
 tool, and the rest.
 
