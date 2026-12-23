@@ -21,7 +21,7 @@
 
 mod arguments;
 mod ask;
-mod daemon;
+mod civilization;
 mod mcp;
 mod register;
 mod requests;

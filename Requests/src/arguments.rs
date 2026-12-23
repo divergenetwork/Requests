@@ -23,11 +23,11 @@ pub struct Arguments {
     pub targets: Vec<Target>,
 }
 
-/// Some of the accounts, the agents or the tools a daemon has: a kind,
+/// Some of the accounts, the agents or the tools a civilization has: a kind,
 /// and how far into it the tool reaches.
 ///
 /// It is an object of one member, named for the kind, holding the
-/// daemon's own reach for that kind, as a grant's `within` states it:
+/// civilization's own reach for that kind, as a grant's `within` states it:
 /// `"any"`, the tags object, the kind's own list, and the kind's own
 /// words.
 ///
@@ -52,7 +52,7 @@ pub enum Target {
 }
 
 impl From<Target> for Grant {
-    /// The daemon's grant a [`Target`] is: the same kind and reach,
+    /// The civilization's grant a [`Target`] is: the same kind and reach,
     /// and its `request` and `list` actions.
     fn from(target: Target) -> Grant {
         match target {

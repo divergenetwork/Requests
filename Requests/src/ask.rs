@@ -1,7 +1,7 @@
-//! The daemon, as this tool asks of it: a request made, what becomes
+//! The civilization, as this tool asks of it: a request made, what becomes
 //! of it, and who can be asked.
 //!
-//! The daemon keeps a request for exactly as long as the scope that
+//! The civilization keeps a request for exactly as long as the scope that
 //! made it is open, and no longer: it stores none, and gives no way
 //! back to one. So a request is made here and its scope is kept open,
 //! by a task of its own, for as long as whoever was handed its
@@ -10,39 +10,39 @@
 //! The rules:
 //!
 //! 1. **A request that is refused is an error, and nothing more.** The
-//!    daemon refuses one that would go to nobody, and one from a tool
+//!    civilization refuses one that would go to nobody, and one from a tool
 //!    that may ask nobody: those are refused **for good**, since the
 //!    same request made again is refused again. Any other failure, the
-//!    daemon's or the connection's, is **for now**.
+//!    civilization's or the connection's, is **for now**.
 //! 2. **A request that is made has exactly one end**: its answer, or
 //!    why there will be none. Who it reaches is never said: it waits in
 //!    the list of everyone it is made of, whether they look or not.
 //! 3. **Letting go of the events takes the request back.** The scope
-//!    is closed, and the daemon withdraws the request from everyone it
+//!    is closed, and the civilization withdraws the request from everyone it
 //!    was sent to.
-//! 4. **Who can be asked is what the daemon lists**, of each kind, to
+//! 4. **Who can be asked is what the civilization lists**, of each kind, to
 //!    this tool: what its targets reach, and nothing else. A kind no
 //!    target is of lists nothing.
 //! 5. **An agent is told something by a message**, as a chat message
 //!    from anyone is: one that is not running is started by it. It is
-//!    always an agent of this daemon's: Requests is each agent's own,
-//!    and no other daemon's agent reaches it.
+//!    always an agent of this civilization's: Requests is each agent's own,
+//!    and no other civilization's agent reaches it.
 
 use diverge_sdk::container_proxy::inside::Client;
-use diverge_sdk::daemon::creator::Creator;
-use diverge_sdk::daemon::endpoints::requests::create;
-use diverge_sdk::daemon::endpoints::requests::create::client::request::To;
-use diverge_sdk::daemon::endpoints::agents::message;
-use diverge_sdk::daemon::endpoints::{accounts, agents, tools};
-use diverge_sdk::daemon::key::{self, Owner};
-use diverge_sdk::daemon::reference;
+use diverge_sdk::civilization::creator::Creator;
+use diverge_sdk::civilization::endpoints::requests::create;
+use diverge_sdk::civilization::endpoints::requests::create::client::request::To;
+use diverge_sdk::civilization::endpoints::agents::message;
+use diverge_sdk::civilization::endpoints::{accounts, agents, tools};
+use diverge_sdk::civilization::key::{self, Owner};
+use diverge_sdk::civilization::reference;
 use diverge_sdk::shared::Identity;
 use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use crate::daemon::Daemon;
+use crate::civilization::Civilization;
 
 /// How many of one kind are listed at most.
 pub const LISTED: usize = 500;
@@ -74,7 +74,7 @@ pub struct Refused {
 }
 
 impl Refused {
-    /// Refused by the daemon: made again, it is refused again.
+    /// Refused by the civilization: made again, it is refused again.
     pub fn for_good(why: impl Into<String>) -> Refused {
         Refused { why: why.into(), for_good: true }
     }
@@ -145,26 +145,26 @@ pub struct Targets {
     pub more_of: Vec<&'static str>,
 }
 
-/// What a request is asked of: the daemon, or in a test, a fake.
+/// What a request is asked of: the civilization, or in a test, a fake.
 #[derive(Default)]
 pub struct Ask {
-    /// The daemon, over the connection kept.
-    daemon: Daemon,
-    /// A fake, which a test plays the daemon's part through: asked in
-    /// the daemon's place, where there is one.
+    /// The civilization, over the connection kept.
+    civilization: Civilization,
+    /// A fake, which a test plays the civilization's part through: asked in
+    /// the civilization's place, where there is one.
     #[cfg(test)]
     fake: Option<std::sync::Arc<fake::Fake>>,
 }
 
-/// One kind, as the daemon lists it to this tool: every item it has
+/// One kind, as the civilization lists it to this tool: every item it has
 /// when the list is asked for, each read by `$read`, which passes over
 /// one that is none of the kind's: an agent deleted, still held
 /// elsewhere. Rule 4: a list
 /// that is forbidden is one no target is of, and is empty.
 macro_rules! listed {
-    ($daemon:expr, $client:expr, $kind:ident, $what:literal, $request:expr, $read:expr) => {{
+    ($civilization:expr, $client:expr, $kind:ident, $what:literal, $request:expr, $read:expr) => {{
         let request = $request;
-        let opened = $daemon
+        let opened = $civilization
             .open($client, $what, |handle| {
                 let request = request.clone();
                 async move { $kind::list::client::execute::execute(&handle, &request).await }
@@ -180,10 +180,10 @@ macro_rules! listed {
                         Some(Ok($kind::list::server::response::Frame::Added(item))) => items.extend($read(item)),
                         Some(Ok($kind::list::server::response::Frame::Listed)) => break Ok(items),
                         Some(Ok($kind::list::server::response::Frame::Forbidden)) => break Ok(Vec::new()),
-                        Some(Ok($kind::list::server::response::Frame::Error(error))) => break Err(format!("the daemon could not list {}: {}", $what, error.0)),
+                        Some(Ok($kind::list::server::response::Frame::Error(error))) => break Err(format!("the civilization could not list {}: {}", $what, error.0)),
                         Some(Ok(_)) => {}
-                        Some(Err(error)) => break Err(format!("the daemon did not finish listing {}: {error}", $what)),
-                        None => break Err(format!("the daemon ended its list of {} before it was whole", $what)),
+                        Some(Err(error)) => break Err(format!("the civilization did not finish listing {}: {error}", $what)),
+                        None => break Err(format!("the civilization ended its list of {} before it was whole", $what)),
                     }
                 }
             }
@@ -208,24 +208,24 @@ impl Ask {
         if let Some(fake) = &self.fake {
             return fake.create(request, to, respondable).await;
         }
-        let daemon = &self.daemon;
+        let civilization = &self.civilization;
         let frame = create::client::request::Frame { request: vec![ContentBlock::text(request)], respondable, to, relay: None };
-        let (mut stream, cancel) = daemon
+        let (mut stream, cancel) = civilization
             .open(client, "the request", |handle| {
                 let frame = frame.clone();
                 async move { create::client::execute::execute(&handle, &frame).await }
             })
             .await
             .map_err(Refused::for_now)?;
-        // Rule 1: made, or refused, is what the daemon says first.
+        // Rule 1: made, or refused, is what the civilization says first.
         match stream.next().await {
             Some(Ok(create::server::response::Frame::Created(_))) => {}
             Some(Ok(create::server::response::Frame::Forbidden)) => return Err(Refused::for_good("this tool may ask nobody: its template names no target")),
             Some(Ok(create::server::response::Frame::NoRecipient)) => return Err(Refused::for_good("the request would go to nobody: nobody it is made of is among this tool's targets. `list_targets` answers who can be asked")),
-            Some(Ok(create::server::response::Frame::Error(error))) => return Err(Refused::for_now(format!("the daemon could not make the request: {}", error.0))),
-            Some(Ok(_)) => return Err(Refused::for_now("the daemon answered a request with something other than whether it was made")),
-            Some(Err(error)) => return Err(Refused::for_now(format!("the daemon did not say whether the request was made: {error}"))),
-            None => return Err(Refused::for_now("the daemon ended the request before it was made")),
+            Some(Ok(create::server::response::Frame::Error(error))) => return Err(Refused::for_now(format!("the civilization could not make the request: {}", error.0))),
+            Some(Ok(_)) => return Err(Refused::for_now("the civilization answered a request with something other than whether it was made")),
+            Some(Err(error)) => return Err(Refused::for_now(format!("the civilization did not say whether the request was made: {error}"))),
+            None => return Err(Refused::for_now("the civilization ended the request before it was made")),
         }
         let (events, kept) = mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -237,10 +237,10 @@ impl Ask {
                     () = events.closed() => return,
                     frame = stream.next() => match frame {
                         Some(Ok(create::server::response::Frame::Responded(responded))) => Event::Responded { response: responded.response, from: responded.from },
-                        Some(Ok(create::server::response::Frame::Error(error))) => Event::Ended(format!("the daemon failed: {}", error.0)),
+                        Some(Ok(create::server::response::Frame::Error(error))) => Event::Ended(format!("the civilization failed: {}", error.0)),
                         Some(Ok(_)) => continue,
-                        Some(Err(error)) => Event::Ended(format!("the connection to the daemon was lost: {error}")),
-                        None => Event::Ended("the daemon let the request go".to_string()),
+                        Some(Err(error)) => Event::Ended(format!("the connection to the civilization was lost: {error}")),
+                        None => Event::Ended("the civilization let the request go".to_string()),
                     },
                 };
                 // Rule 2: the one end.
@@ -266,7 +266,7 @@ impl Ask {
             relay: None,
         };
         let answered = self
-            .daemon
+            .civilization
             .open(client, "the message", |handle| {
                 let request = request.clone();
                 async move { message::client::execute::execute(&handle, &request).await }
@@ -274,7 +274,7 @@ impl Ask {
             .await?;
         match answered {
             message::server::response::Frame::Delivered => Ok(()),
-            other => Err(format!("the daemon did not deliver the message: {}", serde_json::to_string(&other).unwrap_or_default())),
+            other => Err(format!("the civilization did not deliver the message: {}", serde_json::to_string(&other).unwrap_or_default())),
         }
     }
 
@@ -284,19 +284,19 @@ impl Ask {
         if let Some(fake) = &self.fake {
             return Ok(fake.targets.lock().await.clone());
         }
-        let daemon = &self.daemon;
+        let civilization = &self.civilization;
         // One more than is answered, to know there are more.
         let count = Some(LISTED as u64 + 1);
         let accounts = async {
-            listed!(daemon, client, accounts, "accounts", accounts::list::client::request::Frame { count, ..Default::default() }, |account: accounts::list::server::response::Account| Some(Account {
+            listed!(civilization, client, accounts, "accounts", accounts::list::client::request::Frame { count, ..Default::default() }, |account: accounts::list::server::response::Account| Some(Account {
                 identity: account.identity,
                 description: account.description,
                 connected: account.connected,
                 tags: account.tags
             }))
         };
-        let agents = async { listed!(daemon, client, agents, "agents", agents::list::client::request::Frame { count, ..Default::default() }, |item: agents::list::server::response::Item| item.agent().map(|agent| Named { name: agent.name.clone(), template: agent.template.clone(), index: agent.index, tags: agent.tags.clone() })) };
-        let tools = async { listed!(daemon, client, tools, "tools", tools::list::client::request::Frame { count, ..Default::default() }, |tool: tools::list::server::response::Listed| Some(Owned { template: tool.id, owner: tool.owner, tags: tool.tags })) };
+        let agents = async { listed!(civilization, client, agents, "agents", agents::list::client::request::Frame { count, ..Default::default() }, |item: agents::list::server::response::Item| item.agent().map(|agent| Named { name: agent.name.clone(), template: agent.template.clone(), index: agent.index, tags: agent.tags.clone() })) };
+        let tools = async { listed!(civilization, client, tools, "tools", tools::list::client::request::Frame { count, ..Default::default() }, |tool: tools::list::server::response::Listed| Some(Owned { template: tool.id, owner: tool.owner, tags: tool.tags })) };
         let (accounts, agents, tools) = tokio::join!(accounts, agents, tools);
         let mut more_of = Vec::new();
         Ok(Targets {
@@ -308,7 +308,7 @@ impl Ask {
     }
 }
 
-/// The daemon's part, played by a test.
+/// The civilization's part, played by a test.
 #[cfg(test)]
 pub mod fake {
     use std::collections::VecDeque;
@@ -330,7 +330,7 @@ pub mod fake {
         pub events: mpsc::UnboundedSender<Event>,
     }
 
-    /// A daemon that makes every request it is not told to refuse, and
+    /// A civilization that makes every request it is not told to refuse, and
     /// says of each only what the test has it say.
     #[derive(Default)]
     pub struct Fake {
@@ -346,7 +346,7 @@ pub mod fake {
     }
 
     impl Ask {
-        /// What asks `fake`, and no daemon.
+        /// What asks `fake`, and no civilization.
         pub fn of(fake: std::sync::Arc<Fake>) -> Ask {
             Ask { fake: Some(fake), ..Ask::default() }
         }

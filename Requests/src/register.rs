@@ -1,5 +1,5 @@
 //! `POST /register`: the registration, once, and what the tool asks of
-//! the daemon.
+//! the civilization.
 
 use std::sync::OnceLock;
 
@@ -18,7 +18,7 @@ use crate::state::Shared;
 /// The one registration: the request, and its arguments as read.
 static REGISTERED: OnceLock<(Request, Arguments)> = OnceLock::new();
 
-/// What the tool asks of the daemon:
+/// What the tool asks of the civilization:
 ///
 /// - **To send a message to the agents that have it**, which is
 ///   how the agent that made a request is told its answer came while
@@ -43,7 +43,7 @@ fn permissions(arguments: &Arguments) -> Vec<Grant> {
 /// 3. Otherwise `200`, with [`permissions`]. A tool declares no
 ///    tools.
 /// 4. **The outgoing requests kept are made again**, once:
-///    [`resume`](requests::resume). The daemon serves what the program
+///    [`resume`](requests::resume). The civilization serves what the program
 ///    asks once the registration is done, so they are asked for at
 ///    once, and made when it is.
 pub async fn register(State(state): State<Shared>, Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {

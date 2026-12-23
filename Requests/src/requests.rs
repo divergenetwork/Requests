@@ -8,7 +8,7 @@
 //!    for good:
 //!    see [`store`](crate::store). While the container lives, it is in
 //!    memory too.
-//! 2. **A request the daemon lets go is made again.** The daemon keeps
+//! 2. **A request the civilization lets go is made again.** The civilization keeps
 //!    one only while this tool's scope for it is open, so it lets one
 //!    go when it stops or the connection to it is lost. The request is
 //!    then made again, as it was, under the same index, trying again
@@ -27,9 +27,9 @@
 //!    long as the container lives. **The agent that made the request
 //!    is then sent a message**, [`notice`], since no call of its is
 //!    there to be given the answer. A request that no agent made, a
-//!    person's through the daemon, is nobody's to tell.
+//!    person's through the civilization, is nobody's to tell.
 //! 6. **A request ends with no answer only where it is retracted, or
-//!    the daemon refuses to make it again for good**: it would go to
+//!    the civilization refuses to make it again for good**: it would go to
 //!    nobody, or the tool may ask nobody. It is then gone, and kept no
 //!    longer, and whoever is waiting for it is told why.
 //! 7. **A request that takes no answer stands**, made of whoever it
@@ -37,7 +37,7 @@
 //!    again, as any outgoing request is, and has no answer to wait for
 //!    or read.
 //! 8. **A request that is outgoing or standing may be retracted**:
-//!    [`retract`]. The daemon withdraws it from everyone it is made
+//!    [`retract`]. The civilization withdraws it from everyone it is made
 //!    of, and nobody can answer it after. One that was answered is not
 //!    retracted: its answer is there to read.
 //! 9. **At most [`MOST`] are outgoing at once**, of both kinds.
@@ -49,9 +49,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use diverge_sdk::daemon::creator::Creator;
-use diverge_sdk::daemon::endpoints::requests::create::client::request::To;
-use diverge_sdk::daemon::key;
+use diverge_sdk::civilization::creator::Creator;
+use diverge_sdk::civilization::endpoints::requests::create::client::request::To;
+use diverge_sdk::civilization::key;
 use rmcp::model::ContentBlock;
 use tokio::sync::{Mutex, MutexGuard, watch};
 
@@ -66,7 +66,7 @@ pub const MOST: usize = 64;
 /// tried: rules 4 to 6.
 const KEPT: u32 = 3;
 
-/// How long a request the daemon let go waits before it is made again:
+/// How long a request the civilization let go waits before it is made again:
 /// rule 2.
 pub const FIRST: Duration = Duration::from_secs(1);
 
@@ -396,7 +396,7 @@ async fn follow(state: Shared, index: u64, mut events: Events) {
     }
 }
 
-/// Make request `index` again, as it was first made, until the daemon
+/// Make request `index` again, as it was first made, until the civilization
 /// makes it or refuses it for good, or it is outgoing no longer: rules
 /// 2, 6 and 7. The first try is after `pause`, and each try after one
 /// that failed waits twice as long as the last, from [`FIRST`] to
@@ -453,7 +453,7 @@ async fn forget(state: &Shared, index: u64) {
 /// Retract request `index`, which is outgoing or standing: rule 8. It
 /// is kept no longer, then taken out of memory, or where calls wait for
 /// it, ended, and they are told; its follower lets its events go, and
-/// so the daemon withdraws it.
+/// so the civilization withdraws it.
 pub async fn retract(state: &Shared, index: u64) -> Result<(), String> {
     let found = state.requests.lock().await.entries.get(&index).map(|entry| match entry.phase {
         Phase::Outgoing | Phase::Standing => Ok(()),
@@ -785,7 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_the_daemon_lets_go_is_made_again() {
+    fn a_request_the_civilization_lets_go_is_made_again() {
         run(async {
             let Some((state, fake, _)) = state("again").await else { return };
             let to: To = serde_json::from_value(json!({ "only": { "agent_tags": ["oncall"] } })).expect("a request's `to`");
@@ -793,7 +793,7 @@ mod tests {
             let waiting = tokio::spawn({ let state = state.clone(); async move { wait(&state, index, LONG).await } });
             until("a waiter", async || state.requests.lock().await.entries.get(&index).is_some_and(|entry| entry.waiting == 1)).await;
             // Rule 2: let go, it is made again as it was, and the call keeps waiting.
-            fake.say(0, Event::Ended("the connection to the daemon was lost".to_string())).await;
+            fake.say(0, Event::Ended("the connection to the civilization was lost".to_string())).await;
             until("the request made again", async || fake.count().await == 2).await;
             {
                 let made = fake.made.lock().await;
@@ -823,9 +823,9 @@ mod tests {
             assert_eq!(index, 0);
             let waiting = tokio::spawn({ let state = state.clone(); async move { wait(&state, index, LONG).await } });
             until("a waiter", async || state.requests.lock().await.entries.get(&index).is_some_and(|entry| entry.waiting == 1)).await;
-            fake.refuse(Refused::for_now("the daemon could not be reached")).await;
+            fake.refuse(Refused::for_now("the civilization could not be reached")).await;
             fake.refuse(Refused::for_good("the request would go to nobody")).await;
-            fake.say(0, Event::Ended("the daemon let the request go".to_string())).await;
+            fake.say(0, Event::Ended("the civilization let the request go".to_string())).await;
             assert_eq!(waiting.await.expect("waited"), Err(ended(index, "the request would go to nobody")));
             assert!(state.requests.lock().await.entries.is_empty());
             until("the request forgotten", async || remembered(&state).await.is_empty()).await;
@@ -833,7 +833,7 @@ mod tests {
             // With nobody waiting, it is only gone.
             let index = create(&state, "anyone?".to_string(), To::All, true, None).await.expect("made");
             fake.refuse(Refused::for_good("this tool may ask nobody")).await;
-            fake.say(1, Event::Ended("the daemon let the request go".to_string())).await;
+            fake.say(1, Event::Ended("the civilization let the request go".to_string())).await;
             until("the request gone", async || state.requests.lock().await.entries.is_empty()).await;
             assert_eq!(wait(&state, index, LONG).await, Err(none(index)));
             assert_eq!(list(&state).await, Ok(Vec::new()));
@@ -856,12 +856,12 @@ mod tests {
             assert_eq!(state.requests.lock().await.entries.get(&index).map(|entry| entry.waiting), Some(0));
             let asked = state.requests.lock().await.entries[&index].asked;
             assert_eq!(list(&state).await, Ok(vec![Listed { index, request: "The deploy is at noon.".to_string(), asked, state: Status::Standing }]));
-            // An answer, which the daemon never takes, is passed over.
+            // An answer, which the civilization never takes, is passed over.
             fake.say(0, yes()).await;
             tokio::time::sleep(SHORT).await;
             assert!(matches!(state.requests.lock().await.entries[&index].phase, Phase::Standing));
             // Rule 2: let go, it is made again, as one that takes no answer.
-            fake.say(0, Event::Ended("the daemon let the request go".to_string())).await;
+            fake.say(0, Event::Ended("the civilization let the request go".to_string())).await;
             until("the request made again", async || fake.count().await == 2).await;
             assert!(!fake.made.lock().await[1].respondable);
             assert!(matches!(state.requests.lock().await.entries[&index].phase, Phase::Standing));
@@ -874,7 +874,7 @@ mod tests {
         run(async {
             let Some((state, fake, _)) = state("retracted").await else { return };
             let closed = async |at: usize| fake.made.lock().await[at].events.is_closed();
-            // Rule 8: an outgoing request, while a call waits for it: the call is told, and the daemon withdraws it.
+            // Rule 8: an outgoing request, while a call waits for it: the call is told, and the civilization withdraws it.
             let index = create(&state, "anyone?".to_string(), To::All, true, None).await.expect("made");
             let waiting = tokio::spawn({ let state = state.clone(); async move { wait(&state, index, LONG).await } });
             until("a waiter", async || state.requests.lock().await.entries.get(&index).is_some_and(|entry| entry.waiting == 1)).await;
@@ -890,9 +890,9 @@ mod tests {
             until("the request taken back", async || closed(1).await).await;
             assert_eq!(list(&state).await, Ok(Vec::new()));
             assert!(remembered(&state).await.is_empty());
-            // One the daemon let go is not made again once it is retracted.
+            // One the civilization let go is not made again once it is retracted.
             let index = create(&state, "still there?".to_string(), To::All, true, None).await.expect("made");
-            fake.say(2, Event::Ended("the daemon let the request go".to_string())).await;
+            fake.say(2, Event::Ended("the civilization let the request go".to_string())).await;
             assert_eq!(retract(&state, index).await, Ok(()));
             tokio::time::sleep(FIRST + Duration::from_millis(500)).await;
             assert_eq!(fake.count().await, 3);
@@ -917,7 +917,7 @@ mod tests {
                 let instance = state.store.instance(&state.client).await.expect("the database");
                 store::remember(instance, &Outgoing { index, request: request.to_string(), to: To::All, respondable: true, asker, asked }).await.expect("kept");
             };
-            // Rule 6: one the daemon refuses for good as the container starts is gone, and forgotten.
+            // Rule 6: one the civilization refuses for good as the container starts is gone, and forgotten.
             remember(&first, 3, "refused", None).await;
             refusing.refuse(Refused::for_good("the request would go to nobody")).await;
             resume(first.clone()).await;

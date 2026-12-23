@@ -15,7 +15,7 @@ minutes or as long as the call says, an hour at most. A wait running
 out ends nothing: the request stays outgoing, and the agent comes back
 for the answer. A request can instead be a notice that takes no
 answer, which stays until the agent takes it back. Either outlives the
-tool or the daemon stopping: it is asked again when they are back.
+tool or the civilization stopping: it is asked again when they are back.
 
 | tool | what it does |
 |---|---|
@@ -42,12 +42,12 @@ cargo test --locked
 podman build -f Requests/Containerfile .
 ```
 
-The tests play the daemon's part with a fake. Those that keep
+The tests play the civilization's part with a fake. Those that keep
 anything run only with `REQUESTS_TEST_POSTGRES`, the URL of a Postgres
 server whose `postgres` database may be used to make others, as
 `postgres://user@127.0.0.1:5432`.
 
-Nothing here has been run against a daemon.
+Nothing here has been run against a civilization.
 
 ## Releasing
 

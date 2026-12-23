@@ -23,7 +23,7 @@
     ],
     "$defs": {
       "Target": {
-        "description": "Some of the accounts, the agents or the tools a daemon has: a kind,\nand how far into it the tool reaches.\n\nIt is an object of one member, named for the kind, holding the\ndaemon's own reach for that kind, as a grant's `within` states it:\n`\"any\"`, the tags object, the kind's own list, and the kind's own\nwords.\n\n```json\n{\"accounts\": \"any\"}\n{\"agents\": {\"any_tags\": [\"oncall\"]}}\n{\"tools\": {\"tools\": [{\"template\": \"9f2c\", \"owner\": \"template\"}]}}\n```\n\nA target is both actions at once: the tool may make a request of\nwhat it reaches, and may list it. Neither is given without the\nother.",
+        "description": "Some of the accounts, the agents or the tools a civilization has: a kind,\nand how far into it the tool reaches.\n\nIt is an object of one member, named for the kind, holding the\ncivilization's own reach for that kind, as a grant's `within` states it:\n`\"any\"`, the tags object, the kind's own list, and the kind's own\nwords.\n\n```json\n{\"accounts\": \"any\"}\n{\"agents\": {\"any_tags\": [\"oncall\"]}}\n{\"tools\": {\"tools\": [{\"template\": \"9f2c\", \"owner\": \"template\"}]}}\n```\n\nA target is both actions at once: the tool may make a request of\nwhat it reaches, and may list it. Neither is given without the\nother.",
         "oneOf": [
           {
             "description": "Accounts.",
@@ -81,7 +81,7 @@
         ]
       },
       "AccountsListed": {
-        "description": "Exactly the accounts listed, as a grant's `within` names them: the\nobject `{\"identities\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is an account by its identity, the issuer and the subject the daemon admits it by.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+        "description": "Exactly the accounts listed, as a grant's `within` names them: the\nobject `{\"identities\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is an account by its identity, the issuer and the subject the civilization admits it by.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
         "type": "object",
         "properties": {
           "identities": {
@@ -98,7 +98,7 @@
         ]
       },
       "Peer": {
-        "description": "The identity the other end's token established: its issuer and its\nsubject, as its [`Authenticator`](super::Authenticator) verified\nthem.\n\nThe one identity of every party: a daemon's account, a provider a\ndaemon is connected to, a daemon a provider serves. On the wire, as\nJSON, `{\"issuer\": …, \"subject\": …}`.",
+        "description": "The identity the other end's token established: its issuer and its\nsubject, as its [`Authenticator`](super::Authenticator) verified\nthem.\n\nThe one identity of every party: a civilization's account, a provider a\ncivilization is connected to, a civilization a provider serves. On the wire, as\nJSON, `{\"issuer\": …, \"subject\": …}`.",
         "type": "object",
         "properties": {
           "issuer": {
@@ -116,7 +116,7 @@
         ]
       },
       "Tags": {
-        "description": "Which of a kind a grant reaches, by their tags: those carrying\nevery one of `all_tags` and any one of `any_tags`. A member that\nis empty is absent, and passes everything; both empty is every one\nof the kind, which `\"any\"` says more plainly. Read as a TEST, as\nthe daemon reads a `within`: a thing passes when it passes every\nmember given. The two words are the ones every list filter of the\ndaemon's already has, so a grant here and a grant of the daemon's\nread tags the same way. No other member decodes: a `within` that\nnamed something beside its tags would otherwise read as no tags at\nall, which is everything, and a grant must never widen by being\nmisread. Naming records is the other form of a\n[`Reach`](super::Reach), and is never written with this one.",
+        "description": "Which of a kind a grant reaches, by their tags: those carrying\nevery one of `all_tags` and any one of `any_tags`. A member that\nis empty is absent, and passes everything; both empty is every one\nof the kind, which `\"any\"` says more plainly. Read as a TEST, as\nthe civilization reads a `within`: a thing passes when it passes every\nmember given. The two words are the ones every list filter of the\ncivilization's already has, so a grant here and a grant of the civilization's\nread tags the same way. No other member decodes: a `within` that\nnamed something beside its tags would otherwise read as no tags at\nall, which is everything, and a grant must never widen by being\nmisread. Naming records is the other form of a\n[`Reach`](super::Reach), and is never written with this one.",
         "type": "object",
         "properties": {
           "all_tags": {
@@ -163,7 +163,7 @@
         ]
       },
       "AgentsListed": {
-        "description": "Exactly the agents listed, as a grant's `within` names them: the\nobject `{\"agents\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a [`Key`]: the template and index that are one agent's on the daemon holding it.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+        "description": "Exactly the agents listed, as a grant's `within` names them: the\nobject `{\"agents\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a [`Key`]: the template and index that are one agent's on the civilization holding it.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
         "type": "object",
         "properties": {
           "agents": {
@@ -180,7 +180,7 @@
         ]
       },
       "Key": {
-        "description": "One agent a grant reaches, by what names it once and for all on the\ndaemon that holds it: the template it was made from and its number\namong every agent that daemon ever made from that template. The\npair is given to nothing else ever, so a listed agent that is\ndeleted is reached by nothing after. No name is carried: a name is\noptional and may be given again, and a grant must not come to reach\nanother agent by one being renamed. No other member decodes.",
+        "description": "One agent a grant reaches, by what names it once and for all on the\ncivilization that holds it: the template it was made from and its number\namong every agent that civilization ever made from that template. The\npair is given to nothing else ever, so a listed agent that is\ndeleted is reached by nothing after. No name is carried: a name is\noptional and may be given again, and a grant must not come to reach\nanother agent by one being renamed. No other member decodes.",
         "type": "object",
         "properties": {
           "template": {
@@ -188,7 +188,7 @@
             "type": "string"
           },
           "index": {
-            "description": "The agent's number among all agents the daemon ever made from\nthat template.",
+            "description": "The agent's number among all agents the civilization ever made from\nthat template.",
             "type": "integer",
             "format": "uint64",
             "minimum": 0
@@ -240,7 +240,7 @@
         ]
       },
       "ToolKey": {
-        "description": "One tool a grant reaches, by what names it once and for\nall on the daemon that holds it: the tool template it is made\nfrom, and whose it is. One JSON object,\n`{\"template\":…,\"owner\":…}`. No other member decodes.",
+        "description": "One tool a grant reaches, by what names it once and for\nall on the civilization that holds it: the tool template it is made\nfrom, and whose it is. One JSON object,\n`{\"template\":…,\"owner\":…}`. No other member decodes.",
         "type": "object",
         "properties": {
           "template": {
@@ -259,7 +259,7 @@
         ]
       },
       "ToolKeyOwner": {
-        "description": "Whose a listed tool is: the one agent it is for, or\nnobody in particular. Externally tagged on the wire, snake case:\n`{\"agent\":{\"template\":…,\"index\":…}}`, or the string `\"template\"`. An\nagent is named by its template and index and never by its name,\nwhich may be given again. A tool another daemon runs has no form\nhere: no list names one.",
+        "description": "Whose a listed tool is: the one agent it is for, or\nnobody in particular. Externally tagged on the wire, snake case:\n`{\"agent\":{\"template\":…,\"index\":…}}`, or the string `\"template\"`. An\nagent is named by its template and index and never by its name,\nwhich may be given again. A tool another civilization runs has no form\nhere: no list names one.",
         "oneOf": [
           {
             "description": "The one agent, once and for all: a tool's whose\ntemplate's image's `scope` is `instance`.",
@@ -339,7 +339,7 @@ An agent sees each tool as `requests_<name>`.
 
 | tool | what it does |
 |---|---|
-| `list_targets` | whom it may ask, as the daemon has them now |
+| `list_targets` | whom it may ask, as the civilization has them now |
 | `create_request` | asks a question of some or all of them, and waits for the answer; or sends them a notice |
 | `list_requests` | the questions still unanswered, the notices still out, and the answers not yet read |
 | `wait_request` | waits again for the answer to a question |
@@ -374,13 +374,13 @@ The agent then reads the answer.
 
 ## What to know
 
-- **A question survives the tool or the daemon stopping.** It is asked
+- **A question survives the tool or the civilization stopping.** It is asked
   again when they are back, under the same number, and whoever it is
   made of sees it again. A notice does too. An agent that was waiting
   for the answer keeps waiting.
 - **The tool is kept running while a question or a notice is out.**
-- **It has not been run against a live daemon yet.** Its tests play
-  the daemon's part.
+- **It has not been run against a live civilization yet.** Its tests play
+  the civilization's part.
 
 ## What it is allowed to do
 

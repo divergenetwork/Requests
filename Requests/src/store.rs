@@ -22,9 +22,9 @@
 
 use chrono::{DateTime, Utc};
 use diverge_sdk::container_proxy::inside::{Client, Scope};
-use diverge_sdk::daemon::creator::Creator;
-use diverge_sdk::daemon::endpoints::requests::create::client::request::To;
-use diverge_sdk::daemon::key;
+use diverge_sdk::civilization::creator::Creator;
+use diverge_sdk::civilization::endpoints::requests::create::client::request::To;
+use diverge_sdk::civilization::key;
 use rmcp::model::ContentBlock;
 use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::types::Json;

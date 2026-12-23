@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use diverge_sdk::daemon::endpoints::requests::create::client::request::{Only, To};
-use diverge_sdk::daemon::key;
+use diverge_sdk::civilization::endpoints::requests::create::client::request::{Only, To};
+use diverge_sdk::civilization::key;
 use diverge_sdk::shared::mcp::attestation::{self, Caller};
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool};
 use rmcp::service::RequestContext;
@@ -99,7 +99,7 @@ pub fn all() -> Vec<Tool> {
     vec![
         tool::<Nothing>(
             "list_targets",
-            "Who can be asked: the accounts, the agents and the tools this tool's template lets it make a request of, as the daemon has them now. An account is a person, or a program that acts as one. \
+            "Who can be asked: the accounts, the agents and the tools this tool's template lets it make a request of, as the civilization has them now. An account is a person, or a program that acts as one. \
              Answers `accounts`, each with its `identity`, whether a client is `connected` as it, and its `tags`; `agents`, each with its `name` where it has one, its `template`, its `index` and its `tags`; and `tools`, each with its `template`, its `owner` and its `tags`. Each is stated as the `to` of `create_request` names it. \
              At most 500 of a kind are answered, and `more_of` names the kinds that have more. Whether one of them is looking at its requests now is not known.",
         ),
@@ -112,7 +112,7 @@ pub fn all() -> Vec<Tool> {
              Otherwise the call answers the request's `index` and `state` `outgoing`: who has seen it is not known. The wait running out ends nothing: the request stays outgoing until it is answered, and `wait_request` waits for it again. \
              Where its answer comes while no call waits for it, the agent that made the request is sent a message, `Request N has received its response.` between `<Requests>` and `</Requests>`, and `read_request` reads the response. \
              With `respondable` `false`, the request takes no answer: it is a notice, made of whoever `to` says, which nobody can answer. The call answers at once, its `index` and `state` `standing`, and takes no `wait_seconds`; such a request can't be waited for or read, and stands until `retract_request` takes it back. \
-             An outgoing or standing request is kept until it is answered or retracted: where this tool or the daemon stops, it is asked again when they are back, under the same index, and whoever it is made of has it again. At most 64, of both kinds, are outgoing at once.",
+             An outgoing or standing request is kept until it is answered or retracted: where this tool or the civilization stops, it is asked again when they are back, under the same index, and whoever it is made of has it again. At most 64, of both kinds, are outgoing at once.",
         ),
         tool::<Nothing>(
             "list_requests",
@@ -239,12 +239,12 @@ async fn call(state: &Shared, name: &str, arguments: JsonObject, asker: Option<k
     }
 }
 
-/// The agent calling, from the call's `_meta`, as the daemon attests
+/// The agent calling, from the call's `_meta`, as the civilization attests
 /// it and never as the call says: the one that is sent a message where
 /// an answer to its request comes while no call of its waits. Nobody
-/// where the caller is no agent: an account, a tool, or one the daemon
+/// where the caller is no agent: an account, a tool, or one the civilization
 /// attested nothing of. Requests is each agent's own, and served to no
-/// connect, so no other daemon's agent calls it.
+/// connect, so no other civilization's agent calls it.
 fn asker(meta: &MetaObject) -> Option<key::Agent> {
     match attestation::request(meta) {
         Ok(Caller::Agent(agent)) => Some(agent.key),
@@ -281,7 +281,7 @@ impl ServerHandler for Server {
         if !NAMES.contains(&request.name.as_ref()) {
             return Err(ErrorData::invalid_params(format!("there is no tool named {}", request.name), None));
         }
-        // Who is calling, as the daemon stamped it. rmcp moves a
+        // Who is calling, as the civilization stamped it. rmcp moves a
         // request's `_meta` into the context before the handler runs,
         // so that is where it is, unless only the request has it.
         let stamped = |meta: &MetaObject| meta.0.contains_key(diverge_sdk::shared::mcp::KEY);
@@ -295,7 +295,7 @@ impl ServerHandler for Server {
 
 #[cfg(test)]
 mod tests {
-    use diverge_sdk::daemon::creator::Creator;
+    use diverge_sdk::civilization::creator::Creator;
 
     use super::*;
     use crate::ask::{Event, Named, Targets};
@@ -315,7 +315,7 @@ mod tests {
     fn a_caller_that_is_no_agent_is_nobody_to_tell() {
         assert_eq!(asker(&MetaObject::default()), None);
         let mut meta = MetaObject::default();
-        meta.0.insert(diverge_sdk::shared::mcp::KEY.to_string(), json!({ "kind": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.daemon-b" }, "scope": "s" }));
+        meta.0.insert(diverge_sdk::shared::mcp::KEY.to_string(), json!({ "kind": "client", "identity": { "issuer": "https://identity.diverge.network", "subject": "ronald.civilization-b" }, "scope": "s" }));
         assert_eq!(asker(&meta), None, "an account is nobody to tell");
     }
 
@@ -392,7 +392,7 @@ mod tests {
     fn the_tools_ask_wait_list_and_read() {
         run(async {
             let Some((state, fake, _)) = faked("tools").await else { return };
-            // Who can be asked is what the daemon lists.
+            // Who can be asked is what the civilization lists.
             *fake.targets.lock().await = Targets { agents: vec![Named { name: Some("helper".to_string()), template: "9f2c".to_string(), index: 0, tags: Vec::new() }], ..Targets::default() };
             assert_eq!(
                 said(call(&state, "list_targets", JsonObject::new()).await)["structuredContent"],
