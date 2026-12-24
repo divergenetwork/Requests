@@ -157,9 +157,7 @@ pub struct Ask {
 }
 
 /// One kind, as the civilization lists it to this tool: every item it has
-/// when the list is asked for, each read by `$read`, which passes over
-/// one that is none of the kind's: an agent deleted, still held
-/// elsewhere. Rule 4: a list
+/// when the list is asked for, each read by `$read`. Rule 4: a list
 /// that is forbidden is one no target is of, and is empty.
 macro_rules! listed {
     ($civilization:expr, $client:expr, $kind:ident, $what:literal, $request:expr, $read:expr) => {{
@@ -259,8 +257,7 @@ impl Ask {
             return Ok(());
         }
         let request = message::client::request::Frame {
-            agent: message::client::request::Recipient::Here(reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }),
-            account: None,
+            agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index },
             message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] },
             watch: None,
             relay: None,
@@ -295,7 +292,7 @@ impl Ask {
                 tags: account.tags
             }))
         };
-        let agents = async { listed!(civilization, client, agents, "agents", agents::list::client::request::Frame { count, ..Default::default() }, |item: agents::list::server::response::Item| item.agent().map(|agent| Named { name: agent.name.clone(), template: agent.template.clone(), index: agent.index, tags: agent.tags.clone() })) };
+        let agents = async { listed!(civilization, client, agents, "agents", agents::list::client::request::Frame { count, ..Default::default() }, |agent: agents::list::server::response::Agent| Some(Named { name: agent.name.clone(), template: agent.template.clone(), index: agent.index, tags: agent.tags.clone() })) };
         let tools = async { listed!(civilization, client, tools, "tools", tools::list::client::request::Frame { count, ..Default::default() }, |tool: tools::list::server::response::Listed| Some(Owned { template: tool.id, owner: tool.owner, tags: tool.tags })) };
         let (accounts, agents, tools) = tokio::join!(accounts, agents, tools);
         let mut more_of = Vec::new();
