@@ -6,8 +6,7 @@ tool an agent asks people, other agents and tools with.
 | | |
 |---|---|
 | **Image** | [`registry.diverge.network/diverge/requests`](https://diverge.network/registry/diverge/requests) |
-| **Folder** | [`Requests`](Requests) |
-| **Document** | [`Requests/.diverge/DIVERGE.md`](Requests/.diverge/DIVERGE.md) |
+| **Document** | [`.diverge/DIVERGE.md`](.diverge/DIVERGE.md) |
 
 `create_request` asks a question, of everyone the tool may ask or of
 whom the call names, and waits for the one answer it gets, for five
@@ -30,7 +29,7 @@ Whom the agent may ask is the tool's one argument, `targets`: each a
 kind, accounts, agents or tools, and how far into it the agent may
 ask. An answer that comes while the agent is not waiting is kept, and
 the agent is sent a message. The
-[document](Requests/.diverge/DIVERGE.md) says how to give an agent the
+[document](.diverge/DIVERGE.md) says how to give an agent the
 tool, and the rest.
 
 What follows is for building and releasing the image.
@@ -39,7 +38,7 @@ What follows is for building and releasing the image.
 
 ```sh
 cargo test --locked
-podman build -f Requests/Containerfile .
+podman build -f Containerfile .
 ```
 
 The tests play the civilization's part with a fake. Those that keep
@@ -52,7 +51,7 @@ Nothing here has been run against a civilization.
 ## Releasing
 
 By hand: Actions, `release requests`, Run workflow. The image's version
-is the `version` of `Requests/Cargo.toml`.
+is the `version` of `Cargo.toml`.
 
 ## License
 
