@@ -25,9 +25,9 @@ tool or the civilization stopping: it is asked again when they are back.
 | `read_request` | reads the response to an answered request, once |
 | `retract_request` | takes back an outgoing request or a notice |
 
-Whom the agent may ask is the tool's one argument, `targets`: each a
-kind, accounts, agents or tools, and how far into it the agent may
-ask. An answer that comes while the agent is not waiting is kept, and
+Whom the agent may ask is the tool's one argument, `targets`: which
+accounts, which agents and which tools. The tool holds every request to
+them. An answer that comes while the agent is not waiting is kept, and
 the agent is sent a message. The
 [document](.diverge/DIVERGE.md) says how to give an agent the
 tool, and the rest.

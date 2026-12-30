@@ -9,10 +9,10 @@
 //!
 //! The rules:
 //!
-//! 1. **A request that is refused is an error, and nothing more.** The
-//!    civilization refuses one that would go to nobody, and one from a tool
-//!    that may ask nobody: those are refused **for good**, since the
-//!    same request made again is refused again. Any other failure, the
+//! 1. **A request that is refused is an error, and nothing more.** One
+//!    that would go to nobody, or to one that is no target, and one the
+//!    authorizer refuses, are refused **for good**: the same request is
+//!    not made again. Any other failure, the
 //!    civilization's or the connection's, is **for now**.
 //! 2. **A request that is made has exactly one end**: its answer, or
 //!    why there will be none. Who it reaches is never said: it waits in
@@ -20,29 +20,38 @@
 //! 3. **Letting go of the events takes the request back.** The scope
 //!    is closed, and the civilization withdraws the request from everyone it
 //!    was sent to.
-//! 4. **Who can be asked is what the civilization lists**, of each kind, to
-//!    this tool: what its targets reach, and nothing else. A kind no
-//!    target is of lists nothing.
+//! 4. **A request goes to this tool's targets, and nobody else**: see
+//!    [`targets`](crate::targets). The civilization holds it to nothing,
+//!    so each is held to them here, whenever it is made.
 //! 5. **An agent is told something by a message**, as a chat message
 //!    from anyone is: one that is not running is started by it. It is
 //!    always an agent of this civilization's: Requests is each agent's own,
 //!    and no other civilization's agent reaches it.
+//! 6. **What the authorizer refuses is refused for good**, with what it
+//!    said of it. Where it gave no answer, that is a failure, for now.
 
-use diverge_sdk::container_proxy::inside::Client;
+use std::sync::OnceLock;
+
 use diverge_sdk::civilization::creator::Creator;
+use diverge_sdk::civilization::endpoints::agents::message;
 use diverge_sdk::civilization::endpoints::requests::create;
 use diverge_sdk::civilization::endpoints::requests::create::client::request::To;
-use diverge_sdk::civilization::endpoints::agents::message;
 use diverge_sdk::civilization::endpoints::{accounts, agents, tools};
 use diverge_sdk::civilization::key::{self, Owner};
 use diverge_sdk::civilization::reference;
+use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::shared::Identity;
 use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
+use crate::arguments::Targets;
 use crate::civilization::Civilization;
+
+/// Why a request is made of others, and why an agent is messaged.
+const ASKING: &str = "The agent that has this Requests is asking this of those it may ask";
+const TELLING: &str = "Telling the agent that has this Requests what became of a request it made, which no call of its was waiting for";
 
 /// How many of one kind are listed at most.
 pub const LISTED: usize = 500;
@@ -83,6 +92,18 @@ impl Refused {
     pub fn for_now(why: impl Into<String>) -> Refused {
         Refused { why: why.into(), for_good: false }
     }
+}
+
+/// The authorizer refused `what`, and what it said of it, if anything:
+/// rule 6.
+fn unauthorized(what: &str, why: Option<String>) -> Refused {
+    let why = why.map(|why| format!(": {why}")).unwrap_or_default();
+    Refused::for_good(format!("this Requests is not authorized to {what}{why}"))
+}
+
+/// The authorizer gave no answer about `what`, and why: rule 6.
+fn unanswered(what: &str, why: impl std::fmt::Display) -> Refused {
+    Refused::for_now(format!("whether this Requests may {what} could not be asked of its authorizer: {why}"))
 }
 
 impl From<Refused> for String {
@@ -131,9 +152,9 @@ pub struct Owned {
     pub tags: Vec<String>,
 }
 
-/// Who can be asked, by kind: rule 4.
+/// Who can be asked, by kind.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct Targets {
+pub struct Listed {
     /// The accounts.
     pub accounts: Vec<Account>,
     /// The agents.
@@ -143,6 +164,18 @@ pub struct Targets {
     /// The kinds of which there are more than the [`LISTED`] answered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub more_of: Vec<&'static str>,
+    /// The kinds that could not be listed, or not whole, and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_listed: Vec<NotListed>,
+}
+
+/// Why a kind could not be listed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NotListed {
+    /// The kind.
+    pub kind: &'static str,
+    /// Why.
+    pub why: String,
 }
 
 /// What a request is asked of: the civilization, or in a test, a fake.
@@ -150,64 +183,71 @@ pub struct Targets {
 pub struct Ask {
     /// The civilization, over the connection kept.
     civilization: Civilization,
+    /// Whom the tool may ask: its template's, once it is registered.
+    targets: OnceLock<Targets>,
     /// A fake, which a test plays the civilization's part through: asked in
     /// the civilization's place, where there is one.
     #[cfg(test)]
     fake: Option<std::sync::Arc<fake::Fake>>,
 }
 
-/// One kind, as the civilization lists it to this tool: every item it has
-/// when the list is asked for, each read by `$read`. Rule 4: a list
-/// that is forbidden is one no target is of, and is empty.
+/// One kind, as the civilization lists it: every item the request's
+/// filter matches when the list is asked for, each read by `$read`.
 macro_rules! listed {
-    ($civilization:expr, $client:expr, $kind:ident, $what:literal, $request:expr, $read:expr) => {{
+    ($ask:expr, $client:expr, $kind:ident, $what:literal, $request:expr, $read:expr) => {{
         let request = $request;
-        let opened = $civilization
+        let opened = $ask
+            .civilization
             .open($client, $what, |handle| {
                 let request = request.clone();
                 async move { $kind::list::client::execute::execute(&handle, &request).await }
             })
             .await;
-        match opened {
-            Err(why) => Err(why),
-            // Let go at the end of this, the list is no longer watched.
-            Ok((mut stream, _cancel)) => {
-                let mut items = Vec::new();
-                loop {
-                    match stream.next().await {
-                        Some(Ok($kind::list::server::response::Frame::Added(item))) => items.extend($read(item)),
-                        Some(Ok($kind::list::server::response::Frame::Listed)) => break Ok(items),
-                        Some(Ok($kind::list::server::response::Frame::Forbidden)) => break Ok(Vec::new()),
-                        Some(Ok($kind::list::server::response::Frame::Error(error))) => break Err(format!("the civilization could not list {}: {}", $what, error.0)),
-                        Some(Ok(_)) => {}
-                        Some(Err(error)) => break Err(format!("the civilization did not finish listing {}: {error}", $what)),
-                        None => break Err(format!("the civilization ended its list of {} before it was whole", $what)),
-                    }
-                }
+        // Let go at the end of this, the list is no longer watched.
+        let (mut stream, _cancel) = opened.map_err(Refused::for_now)?;
+        let mut items = Vec::new();
+        let doing = concat!("list ", $what);
+        loop {
+            use $kind::list::server::response::Frame;
+            match stream.next().await {
+                Some(Ok(Frame::Added(item))) => items.push($read(item)),
+                Some(Ok(Frame::Listed)) => break Ok(items),
+                Some(Ok(Frame::Unauthorized)) => break Err(unauthorized(doing, None)),
+                Some(Ok(Frame::UnauthorizedWithMessage(why))) => break Err(unauthorized(doing, Some(why))),
+                Some(Ok(Frame::UnauthorizedWithError(error))) => break Err(unanswered(doing, error.0)),
+                Some(Ok(Frame::Error(error))) => break Err(Refused::for_now(format!("the civilization could not list {}: {}", $what, error.0))),
+                Some(Ok(Frame::Changed(_) | Frame::Removed(_))) => {}
+                Some(Err(error)) => break Err(Refused::for_now(format!("the civilization did not finish listing {}: {error}", $what))),
+                None => break Err(Refused::for_now(format!("the civilization ended its list of {} before it was whole", $what))),
             }
         }
     }};
 }
 
-/// `items`, kept to [`LISTED`], and `kind` noted where there were more.
-fn kept<T>(mut items: Vec<T>, kind: &'static str, more_of: &mut Vec<&'static str>) -> Vec<T> {
-    if items.len() > LISTED {
-        items.truncate(LISTED);
-        more_of.push(kind);
-    }
-    items
-}
-
 impl Ask {
+    /// Hold every request to `targets`, from now on. Whether they were
+    /// not set before: they are set once.
+    pub fn register(&self, targets: Targets) -> bool {
+        self.targets.set(targets).is_ok()
+    }
+
+    /// Whom the tool may ask.
+    pub fn targets(&self) -> Result<&Targets, Refused> {
+        self.targets.get().ok_or_else(|| Refused::for_now("this tool is not registered yet"))
+    }
+
     /// Make a request, `request` its text, of `to`, that takes an
-    /// answer where it is `respondable`: rules 1 to 3.
+    /// answer where it is `respondable`: rules 1 to 4. [`To::All`] is
+    /// every target.
     pub async fn create(&self, client: &Client, request: String, to: To, respondable: bool) -> Result<Events, Refused> {
+        // Rule 4.
+        let to = self.reached(client, &to).await?;
         #[cfg(test)]
         if let Some(fake) = &self.fake {
             return fake.create(request, to, respondable).await;
         }
         let civilization = &self.civilization;
-        let frame = create::client::request::Frame { request: vec![ContentBlock::text(request)], respondable, to, relay: None };
+        let frame = create::client::request::Frame { justification: Some(ASKING.to_string()), request: vec![ContentBlock::text(request)], respondable, to, relay: None };
         let (mut stream, cancel) = civilization
             .open(client, "the request", |handle| {
                 let frame = frame.clone();
@@ -218,8 +258,10 @@ impl Ask {
         // Rule 1: made, or refused, is what the civilization says first.
         match stream.next().await {
             Some(Ok(create::server::response::Frame::Created(_))) => {}
-            Some(Ok(create::server::response::Frame::Forbidden)) => return Err(Refused::for_good("this tool may ask nobody: its template names no target")),
-            Some(Ok(create::server::response::Frame::NoRecipient)) => return Err(Refused::for_good("the request would go to nobody: nobody it is made of is among this tool's targets. `list_targets` answers who can be asked")),
+            Some(Ok(create::server::response::Frame::Unauthorized)) => return Err(unauthorized("make this request", None)),
+            Some(Ok(create::server::response::Frame::UnauthorizedWithMessage(why))) => return Err(unauthorized("make this request", Some(why))),
+            Some(Ok(create::server::response::Frame::UnauthorizedWithError(error))) => return Err(unanswered("make this request", error.0)),
+            Some(Ok(create::server::response::Frame::NoRecipient)) => return Err(Refused::for_good("the request would go to nobody: nobody it is made of is there. `list_targets` answers who can be asked")),
             Some(Ok(create::server::response::Frame::Error(error))) => return Err(Refused::for_now(format!("the civilization could not make the request: {}", error.0))),
             Some(Ok(_)) => return Err(Refused::for_now("the civilization answered a request with something other than whether it was made")),
             Some(Err(error)) => return Err(Refused::for_now(format!("the civilization did not say whether the request was made: {error}"))),
@@ -257,6 +299,7 @@ impl Ask {
             return Ok(());
         }
         let request = message::client::request::Frame {
+            justification: Some(TELLING.to_string()),
             agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index },
             message: message::client::request::Message::Chat { content: vec![ContentBlock::text(text)] },
             watch: None,
@@ -275,32 +318,45 @@ impl Ask {
         }
     }
 
-    /// Who can be asked: rule 4.
-    pub async fn targets(&self, client: &Client) -> Result<Targets, String> {
+    /// The accounts `filter` matches, `count` at most, asked for to do
+    /// what `justification` says.
+    pub async fn accounts(&self, client: &Client, filter: accounts::list::client::request::Filter, count: Option<u64>, justification: &str) -> Result<Vec<Account>, Refused> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return Ok(fake.targets.lock().await.clone());
+            return fake.list_accounts(&filter).await;
         }
-        let civilization = &self.civilization;
-        // One more than is answered, to know there are more.
-        let count = Some(LISTED as u64 + 1);
-        let accounts = async {
-            listed!(civilization, client, accounts, "accounts", accounts::list::client::request::Frame { count, ..Default::default() }, |account: accounts::list::server::response::Account| Some(Account {
-                identity: account.identity,
-                description: account.description,
-                connected: account.connected,
-                tags: account.tags
-            }))
-        };
-        let agents = async { listed!(civilization, client, agents, "agents", agents::list::client::request::Frame { count, ..Default::default() }, |agent: agents::list::server::response::Agent| Some(Named { name: agent.name.clone(), template: agent.template.clone(), index: agent.index, tags: agent.tags.clone() })) };
-        let tools = async { listed!(civilization, client, tools, "tools", tools::list::client::request::Frame { count, ..Default::default() }, |tool: tools::list::server::response::Listed| Some(Owned { template: tool.id, owner: tool.owner, tags: tool.tags })) };
-        let (accounts, agents, tools) = tokio::join!(accounts, agents, tools);
-        let mut more_of = Vec::new();
-        Ok(Targets {
-            accounts: kept(accounts?, "accounts", &mut more_of),
-            agents: kept(agents?, "agents", &mut more_of),
-            tools: kept(tools?, "tools", &mut more_of),
-            more_of,
+        listed!(self, client, accounts, "accounts", accounts::list::client::request::Frame { justification: Some(justification.to_string()), relay: None, filter, count }, |account: accounts::list::server::response::Account| Account {
+            identity: account.identity,
+            description: account.description,
+            connected: account.connected,
+            tags: account.tags,
+        })
+    }
+
+    /// The agents `filter` matches, as [`accounts`](Self::accounts).
+    pub async fn agents(&self, client: &Client, filter: agents::list::client::request::Filter, count: Option<u64>, justification: &str) -> Result<Vec<Named>, Refused> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return fake.list_agents(&filter).await;
+        }
+        listed!(self, client, agents, "agents", agents::list::client::request::Frame { justification: Some(justification.to_string()), relay: None, filter, count }, |agent: agents::list::server::response::Agent| Named {
+            name: agent.name,
+            template: agent.template,
+            index: agent.index,
+            tags: agent.tags,
+        })
+    }
+
+    /// The tools `filter` matches, as [`accounts`](Self::accounts).
+    pub async fn tools(&self, client: &Client, filter: tools::list::client::request::Filter, count: Option<u64>, justification: &str) -> Result<Vec<Owned>, Refused> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return fake.list_tools(&filter).await;
+        }
+        listed!(self, client, tools, "tools", tools::list::client::request::Frame { justification: Some(justification.to_string()), relay: None, filter, arguments: false, count }, |tool: tools::list::server::response::Listed| Owned {
+            template: tool.id,
+            owner: tool.owner,
+            tags: tool.tags,
         })
     }
 }
@@ -336,17 +392,33 @@ pub mod fake {
         /// What the next requests are refused with, in order: one
         /// each, until there are none.
         pub refusals: Mutex<VecDeque<Refused>>,
-        /// Who can be asked.
-        pub targets: Mutex<Targets>,
+        /// The accounts, agents and tools there are.
+        pub accounts: Mutex<Vec<Account>>,
+        pub agents: Mutex<Vec<Named>>,
+        pub tools: Mutex<Vec<Owned>>,
+        /// A kind that is not listed, and why.
+        pub unlisted: Mutex<Option<(&'static str, Refused)>>,
+        /// Every list asked for: whether it had a filter.
+        pub lists: Mutex<Vec<bool>>,
         /// Every agent told something, and what, in order.
         pub told: Mutex<Vec<(key::Agent, String)>>,
     }
 
     impl Ask {
-        /// What asks `fake`, and no civilization.
+        /// What asks `fake`, and no civilization, and may ask everyone.
         pub fn of(fake: std::sync::Arc<Fake>) -> Ask {
-            Ask { fake: Some(fake), ..Ask::default() }
+            Ask::limited(fake, Targets::All(crate::arguments::All::All))
         }
+
+        /// What asks `fake`, and may ask `targets`.
+        pub fn limited(fake: std::sync::Arc<Fake>, targets: Targets) -> Ask {
+            Ask { fake: Some(fake), targets: targets.into(), ..Ask::default() }
+        }
+    }
+
+    /// Whether a filter's `any_tags` lets through what is `carried`.
+    fn tagged(any_tags: &[String], carried: &[String]) -> bool {
+        any_tags.is_empty() || any_tags.iter().any(|tag| carried.contains(tag))
     }
 
     impl Fake {
@@ -358,6 +430,65 @@ pub mod fake {
             let (events, kept) = mpsc::unbounded_channel();
             self.made.lock().await.push(Made { request, to, respondable, events });
             Ok(kept)
+        }
+
+        /// A list of `kind` asked for, `filtered` or not.
+        async fn listing(&self, kind: &'static str, filtered: bool) -> Result<(), Refused> {
+            self.lists.lock().await.push(filtered);
+            match &*self.unlisted.lock().await {
+                Some((unlisted, why)) if *unlisted == kind => Err(why.clone()),
+                _ => Ok(()),
+            }
+        }
+
+        /// The accounts `filter` matches, by what this tool filters by.
+        pub async fn list_accounts(&self, filter: &accounts::list::client::request::Filter) -> Result<Vec<Account>, Refused> {
+            self.listing("accounts", *filter != Default::default()).await?;
+            let passes = |account: &&Account| (filter.identities.is_empty() || filter.identities.contains(&account.identity)) && tagged(&filter.any_tags, &account.tags);
+            Ok(self.accounts.lock().await.iter().filter(passes).cloned().collect())
+        }
+
+        /// The agents `filter` matches, by what this tool filters by.
+        pub async fn list_agents(&self, filter: &agents::list::client::request::Filter) -> Result<Vec<Named>, Refused> {
+            self.listing("agents", *filter != Default::default()).await?;
+            let named = |agent: &Named| filter.agents.is_empty() || filter.agents.iter().any(|key| key.template == agent.template && key.index == agent.index);
+            let passes = |agent: &&Named| named(agent) && (filter.names.is_empty() || agent.name.as_ref().is_some_and(|name| filter.names.contains(name))) && tagged(&filter.any_tags, &agent.tags);
+            Ok(self.agents.lock().await.iter().filter(passes).cloned().collect())
+        }
+
+        /// The tools `filter` matches, by what this tool filters by.
+        pub async fn list_tools(&self, filter: &tools::list::client::request::Filter) -> Result<Vec<Owned>, Refused> {
+            use diverge_sdk::civilization::key::exact;
+            self.listing("tools", *filter != Default::default()).await?;
+            let named = |tool: &Owned, key: &exact::Tool| {
+                key.template == tool.template
+                    && match (&key.owner, &tool.owner) {
+                        (exact::Owner::Template, Owner::Template) => true,
+                        (exact::Owner::Agent(key), Owner::Agent(owner)) => key.template == owner.template && key.index == owner.index,
+                        _ => false,
+                    }
+            };
+            let owned = |tool: &Owned, owner: &reference::Owner| match (owner, &tool.owner) {
+                (reference::Owner::Agent(reference::Agent::Name { name }), Owner::Agent(owner)) => owner.name.as_ref() == Some(name),
+                _ => false,
+            };
+            let passes = |tool: &&Owned| {
+                (filter.tools.is_empty() || filter.tools.iter().any(|key| named(tool, key)))
+                    && (filter.ids.is_empty() || filter.ids.contains(&tool.template))
+                    && (filter.owners.is_empty() || filter.owners.iter().any(|owner| owned(tool, owner)))
+                    && tagged(&filter.any_tags, &tool.tags)
+            };
+            Ok(self.tools.lock().await.iter().filter(passes).cloned().collect())
+        }
+
+        /// How many lists were asked for.
+        pub async fn asked(&self) -> usize {
+            self.lists.lock().await.len()
+        }
+
+        /// How many lists were asked for with no filter: of all there is.
+        pub async fn unfiltered(&self) -> usize {
+            self.lists.lock().await.iter().filter(|filtered| !**filtered).count()
         }
 
         /// Refuse the next request with `refused`, after those that are
@@ -387,11 +518,11 @@ mod tests {
 
     #[test]
     fn who_can_be_asked_is_stated_as_a_request_names_them() {
-        let targets = Targets {
+        let targets = Listed {
             accounts: vec![Account { identity: Identity { issuer: "https://identity.diverge.network".to_string(), subject: "ronald.alice".to_string() }, description: None, connected: true, tags: vec!["oncall".to_string()] }],
             agents: vec![Named { name: Some("helper".to_string()), template: "9f2c".to_string(), index: 3, tags: Vec::new() }],
             tools: vec![Owned { template: "77aa".to_string(), owner: Owner::Template, tags: Vec::new() }],
-            more_of: Vec::new(),
+            ..Listed::default()
         };
         assert_eq!(
             serde_json::to_value(&targets).expect("JSON"),
@@ -407,10 +538,9 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_is_kept_to_what_is_listed_at_most() {
-        let mut more_of = Vec::new();
-        assert_eq!(kept((0..LISTED).collect(), "agents", &mut more_of).len(), LISTED);
-        assert_eq!(kept((0..=LISTED).collect(), "accounts", &mut more_of).len(), LISTED);
-        assert_eq!(more_of, ["accounts"]);
+    fn a_clean_refusal_is_for_good_and_no_answer_is_for_now() {
+        assert_eq!(unauthorized("list agents", None), Refused::for_good("this Requests is not authorized to list agents"));
+        assert_eq!(unauthorized("make this request", Some("ask later".to_string())), Refused::for_good("this Requests is not authorized to make this request: ask later"));
+        assert!(!unanswered("list agents", "it is gone").for_good);
     }
 }

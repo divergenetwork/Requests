@@ -26,11 +26,19 @@ pub struct State {
 pub type Shared = Arc<State>;
 
 /// A tool whose civilization is a fake and whose database is a new one, for
-/// a test: the tool, the fake, and where the database is. Nothing
-/// without `REQUESTS_TEST_POSTGRES`: see [`fresh`](crate::store::fresh).
+/// a test, and which may ask everyone: the tool, the fake, and where the
+/// database is. Nothing without `REQUESTS_TEST_POSTGRES`: see
+/// [`fresh`](crate::store::fresh).
 #[cfg(test)]
 pub async fn faked(what: &str) -> Option<(Shared, Arc<crate::ask::fake::Fake>, String)> {
+    limited(what, serde_json::json!("all")).await
+}
+
+/// As [`faked`], one that may ask `targets`.
+#[cfg(test)]
+pub async fn limited(what: &str, targets: serde_json::Value) -> Option<(Shared, Arc<crate::ask::fake::Fake>, String)> {
     let url = crate::store::fresh(what).await?;
     let fake = Arc::new(crate::ask::fake::Fake::default());
-    Some((Arc::new(State { ask: Ask::of(fake.clone()), store: Store::at(url.clone()), ..State::default() }), fake, url))
+    let targets = serde_json::from_value(targets).expect("the targets");
+    Some((Arc::new(State { ask: Ask::limited(fake.clone(), targets), store: Store::at(url.clone()), ..State::default() }), fake, url))
 }

@@ -27,6 +27,7 @@ mod register;
 mod requests;
 mod state;
 mod store;
+mod targets;
 
 use std::io::Write as _;
 use std::sync::Arc;

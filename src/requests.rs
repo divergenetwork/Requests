@@ -29,9 +29,11 @@
 //!    there to be given the answer. A request that no agent made, a
 //!    person's through the civilization, is nobody's to tell.
 //! 6. **A request ends with no answer only where it is retracted, or
-//!    the civilization refuses to make it again for good**: it would go to
-//!    nobody, or the tool may ask nobody. It is then gone, and kept no
-//!    longer, and whoever is waiting for it is told why.
+//!    it is refused for good as it is made again**: the authorizer
+//!    refuses it, it would go to nobody, or it names one that is no
+//!    longer a target. It is then gone, and kept no longer, and whoever
+//!    is waiting for it is told why. **With nobody waiting, the agent
+//!    that made it is sent a message** that says why, [`farewell`].
 //! 7. **A request that takes no answer stands**, made of whoever it
 //!    is made of, and is answered by nobody. It is kept, and made
 //!    again, as any outgoing request is, and has no answer to wait for
@@ -291,6 +293,13 @@ pub fn notice(index: u64) -> String {
     format!("<Requests>\nRequest {index} has received its response.\n</Requests>")
 }
 
+/// What the agent that made request `index` is sent where it ended, for
+/// `why`, and no call was waiting for it: rule 6.
+pub fn farewell(index: u64, respondable: bool, why: &str) -> String {
+    let ended = if respondable { "ended with no answer" } else { "stands no longer" };
+    format!("<Requests>\nRequest {index} {ended}: {why}\n</Requests>")
+}
+
 /// Make a request of `to`, one that takes an answer where it is
 /// `respondable`, for `asker`, the agent that asks for it where one
 /// does, and answer its index: rules 1, 7, 9 and 10.
@@ -421,20 +430,25 @@ async fn remake(state: &Shared, index: u64, mut pause: Duration) -> Option<Event
 }
 
 /// End request `index` with no answer, for `why`: rule 6. Whoever is
-/// waiting for it is told; with nobody waiting, it is gone at once.
+/// waiting for it is told; with nobody waiting, it is gone at once, and
+/// the agent that made it is sent a message.
 async fn end(state: &Shared, index: u64, why: String) {
-    {
+    let untold = {
         let mut inner = state.requests.lock().await;
-        if let Some(entry) = inner.entries.get_mut(&index) {
-            if entry.waiting == 0 {
-                inner.entries.remove(&index);
-            } else {
-                entry.phase = Phase::Ended(why);
+        match inner.entries.get_mut(&index) {
+            Some(entry) if entry.waiting == 0 => inner.entries.remove(&index),
+            Some(entry) => {
+                entry.phase = Phase::Ended(why.clone());
                 entry.changed.send_replace(());
+                None
             }
+            None => None,
         }
-    }
+    };
     forget(state, index).await;
+    if let Some(Entry { asker: Some(asker), respondable, .. }) = untold {
+        let _ = state.ask.tell(&state.client, &asker, farewell(index, respondable, &why)).await;
+    }
 }
 
 /// Keep request `index` as an outgoing one no longer: rules 4 and 6.
@@ -830,14 +844,43 @@ mod tests {
             assert!(state.requests.lock().await.entries.is_empty());
             until("the request forgotten", async || remembered(&state).await.is_empty()).await;
             assert_eq!(fake.count().await, 1);
-            // With nobody waiting, it is only gone.
-            let index = create(&state, "anyone?".to_string(), To::All, true, None).await.expect("made");
+            // The call was told, so no message was sent.
+            assert!(fake.told.lock().await.is_empty());
+            // With nobody waiting, it is gone, and the agent that made it is told why.
+            let helper: key::Agent = serde_json::from_value(json!({ "template": "9f2c", "index": 0 })).expect("an agent");
+            let index = create(&state, "anyone?".to_string(), To::All, true, Some(helper.clone())).await.expect("made");
             fake.refuse(Refused::for_good("this tool may ask nobody")).await;
             fake.say(1, Event::Ended("the civilization let the request go".to_string())).await;
             until("the request gone", async || state.requests.lock().await.entries.is_empty()).await;
             assert_eq!(wait(&state, index, LONG).await, Err(none(index)));
             assert_eq!(list(&state).await, Ok(Vec::new()));
             until("the request forgotten", async || remembered(&state).await.is_empty()).await;
+            until("the agent told", async || !fake.told.lock().await.is_empty()).await;
+            assert_eq!(*fake.told.lock().await, [(helper, format!("<Requests>\nRequest {index} ended with no answer: this tool may ask nobody\n</Requests>"))]);
+            assert_eq!(farewell(4, false, "gone"), "<Requests>\nRequest 4 stands no longer: gone\n</Requests>");
+        });
+    }
+
+    #[test]
+    fn a_request_made_again_is_held_to_the_targets_again() {
+        run(async {
+            let Some((state, fake, _)) = crate::state::limited("held", json!({ "accounts": { "identities": [], "tags": [] }, "agents": { "instances": [], "tags": ["oncall"] }, "tools": { "instances": [], "tags": [] } })).await else { return };
+            let agent = |tags: &[&str]| crate::ask::Named { name: None, template: "9f2c".to_string(), index: 3, tags: tags.iter().map(|tag| tag.to_string()).collect() };
+            *fake.agents.lock().await = vec![agent(&["oncall"])];
+            let to: To = serde_json::from_value(json!({ "only": { "agents": [{ "template": "9f2c", "index": 3 }] } })).expect("a request's `to`");
+            let index = create(&state, "still on call?".to_string(), to, true, None).await.expect("made");
+            let everyone = create(&state, "anyone?".to_string(), To::All, true, None).await.expect("made");
+            assert_eq!(serde_json::to_value(&fake.made.lock().await[1].to).expect("JSON"), json!({ "only": { "agent_tags": ["oncall"] } }));
+            // It carries the tag no longer, so it is no target, and is not asked again.
+            *fake.agents.lock().await = vec![agent(&[])];
+            fake.say(0, Event::Ended("the civilization let the request go".to_string())).await;
+            until("the request gone", async || !state.requests.lock().await.entries.contains_key(&index)).await;
+            assert_eq!(fake.count().await, 2);
+            // The one of every target is made again, of the targets.
+            fake.say(1, Event::Ended("the civilization let the request go".to_string())).await;
+            until("the request made again", async || fake.count().await == 3).await;
+            assert!(state.requests.lock().await.entries.contains_key(&everyone));
+            assert_eq!(serde_json::to_value(&fake.made.lock().await[2].to).expect("JSON"), json!({ "only": { "agent_tags": ["oncall"] } }));
         });
     }
 

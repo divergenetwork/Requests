@@ -101,16 +101,16 @@ pub fn all() -> Vec<Tool> {
             "list_targets",
             "Who can be asked: the accounts, the agents and the tools this tool's template lets it make a request of, as the civilization has them now. An account is a person, or a program that acts as one. \
              Answers `accounts`, each with its `identity`, whether a client is `connected` as it, and its `tags`; `agents`, each with its `name` where it has one, its `template`, its `index` and its `tags`; and `tools`, each with its `template`, its `owner` and its `tags`. Each is stated as the `to` of `create_request` names it. \
-             At most 500 of a kind are answered, and `more_of` names the kinds that have more. Whether one of them is looking at its requests now is not known.",
+             At most 500 of a kind are answered, and `more_of` names the kinds that have more; `not_listed` says why a kind could not be listed. Whether one of them is looking at its requests now is not known.",
         ),
         tool::<Create>(
             "create_request",
             "Ask a question of people, agents or tools, and wait for the one answer it gets. `request` is the question, as text. \
-             `to` says whom it is made of, by any of `accounts`, each an identity; `account_tags`; `agents`, each `{\"name\": …}` or `{\"template\": …, \"index\": …}`; `agent_tags`; `tools`, each `{\"template\": …, \"owner\": …}`; and `tool_tags`. One that is named and is not among this tool's targets is passed over, and without `to` the request is made of every target. A request that would go to nobody is refused. \
+             `to` says whom it is made of, by any of `accounts`, each an identity; `account_tags`; `agents`, each `{\"name\": …}` or `{\"template\": …, \"index\": …}`; `agent_tags`; `tools`, each `{\"template\": …, \"owner\": …}`; and `tool_tags`. Without `to` the request is made of every target. Naming one that is not among this tool's targets is an error, and nobody is asked. \
              The first to answer has answered it, and the others are told it is withdrawn. `wait_seconds` is how long the call waits for the answer, from 0 to 3600, and 300 where absent. \
              Where the answer comes in that time, the call answers it: a first text block, JSON with the request's `index`, its `request` and `from`, who answered, and after it the response's own content, as it was written. The request is then gone. \
              Otherwise the call answers the request's `index` and `state` `outgoing`: who has seen it is not known. The wait running out ends nothing: the request stays outgoing until it is answered, and `wait_request` waits for it again. \
-             Where its answer comes while no call waits for it, the agent that made the request is sent a message, `Request N has received its response.` between `<Requests>` and `</Requests>`, and `read_request` reads the response. \
+             Where its answer comes while no call waits for it, the agent that made the request is sent a message, `Request N has received its response.` between `<Requests>` and `</Requests>`, and `read_request` reads the response. Where the request ends with no answer, the message says why. \
              With `respondable` `false`, the request takes no answer: it is a notice, made of whoever `to` says, which nobody can answer. The call answers at once, its `index` and `state` `standing`, and takes no `wait_seconds`; such a request can't be waited for or read, and stands until `retract_request` takes it back. \
              An outgoing or standing request is kept until it is answered or retracted: where this tool or the civilization stops, it is asked again when they are back, under the same index, and whoever it is made of has it again. At most 64, of both kinds, are outgoing at once.",
         ),
@@ -176,29 +176,38 @@ fn response(answered: Answered) -> Vec<ContentBlock> {
     std::iter::once(ContentBlock::text(of.to_string())).chain(answered.response).collect()
 }
 
+/// Whom a request is made of: every target, or those `to` names, for good.
+async fn whom(state: &Shared, to: Option<Only>) -> Result<To, String> {
+    Ok(match to {
+        None => To::All,
+        Some(to) => To::Only(state.ask.pinned(&state.client, to).await?),
+    })
+}
+
 /// Do what the tool `name` does with `arguments`, for `asker`: the
 /// agent calling, where an agent is.
 async fn answer(state: &Shared, name: &str, arguments: JsonObject, asker: Option<key::Agent>) -> Result<Answer, String> {
     Ok(match name {
         "list_targets" => {
             let Nothing {} = parameters(arguments)?;
-            Answer::Value(serde_json::to_value(state.ask.targets(&state.client).await?).map_err(|error| format!("who can be asked is not JSON: {error}"))?)
+            Answer::Value(serde_json::to_value(state.ask.listed(&state.client).await?).map_err(|error| format!("who can be asked is not JSON: {error}"))?)
         }
         "create_request" => {
             let Create { request, to, respondable, wait_seconds } = parameters(arguments)?;
             if request.trim().is_empty() {
                 return Err("`request` is the question, and it is empty".to_string());
             }
-            let to = to.map_or(To::All, To::Only);
             if respondable == Some(false) {
                 if wait_seconds.is_some() {
                     return Err("`wait_seconds` is for a request that takes an answer: one with `respondable` false is answered by nobody, and the call answers at once".to_string());
                 }
+                let to = whom(state, to).await?;
                 let index = requests::create(state, request, to, false, asker).await?;
                 return Ok(Answer::Value(json!({ "index": index, "state": "standing" })));
             }
             // Before anybody is asked: a wait that is refused makes no request.
             let limit = limit(wait_seconds)?;
+            let to = whom(state, to).await?;
             let index = requests::create(state, request, to, true, asker).await?;
             waited(index, requests::wait(state, index, limit).await?)
         }
@@ -298,7 +307,7 @@ mod tests {
     use diverge_sdk::civilization::creator::Creator;
 
     use super::*;
-    use crate::ask::{Event, Named, Targets};
+    use crate::ask::{Event, Named};
     use crate::state::faked;
 
     /// The agent that calls, in these tests.
@@ -393,7 +402,7 @@ mod tests {
         run(async {
             let Some((state, fake, _)) = faked("tools").await else { return };
             // Who can be asked is what the civilization lists.
-            *fake.targets.lock().await = Targets { agents: vec![Named { name: Some("helper".to_string()), template: "9f2c".to_string(), index: 0, tags: Vec::new() }], ..Targets::default() };
+            *fake.agents.lock().await = vec![Named { name: Some("helper".to_string()), template: "9f2c".to_string(), index: 0, tags: Vec::new() }];
             assert_eq!(
                 said(call(&state, "list_targets", JsonObject::new()).await)["structuredContent"],
                 json!({ "accounts": [], "agents": [{ "name": "helper", "template": "9f2c", "index": 0, "tags": [] }], "tools": [] })
