@@ -30,8 +30,6 @@
 //! 6. **What the authorizer refuses is refused for good**, with what it
 //!    said of it. Where it gave no answer, that is a failure, for now.
 
-use std::sync::OnceLock;
-
 use diverge_sdk::civilization::creator::Creator;
 use diverge_sdk::civilization::endpoints::agents::message;
 use diverge_sdk::civilization::endpoints::requests::create;
@@ -44,7 +42,7 @@ use diverge_sdk::shared::Identity;
 use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::{OnceCell, mpsc};
 
 use crate::arguments::Targets;
 use crate::civilization::Civilization;
@@ -184,7 +182,7 @@ pub struct Ask {
     /// The civilization, over the connection kept.
     civilization: Civilization,
     /// Whom the tool may ask: its template's, once it is registered.
-    targets: OnceLock<Targets>,
+    targets: OnceCell<Targets>,
     /// A fake, which a test plays the civilization's part through: asked in
     /// the civilization's place, where there is one.
     #[cfg(test)]
